@@ -298,7 +298,7 @@ function emptyState(err) {
   let icon = "\u26a0", title = "Something went wrong", body = "";
   const status = err && err.status;
   const msg = (err && err.message) || "";
-  if (status === 400 || /no credentials/i.test(msg)) {
+  if (status === 400 && /no credentials/i.test(msg)) {
     icon = "\ud83d\udd11";
     title = "Sign in to " + app.name;
     body = "No account is configured yet. Open Settings (Menu key), edit the "

@@ -208,10 +208,9 @@ ensure_boot_config() {
 ensure_cmdline_hdmi() {
   local cmd="$1"
   [[ -f "$cmd" ]] || return 0
-  # already forced? leave it alone (idempotent, don't duplicate)
-  grep -qE 'video=HDMI-A-1:[^ ]*e' "$cmd" && return 0
-  # cmdline.txt must stay a single line; append the parameter to it.
-  sed -i 's/[[:space:]]*$//' "$cmd"
+  # cmdline.txt is one line. Drop any existing HDMI-A-1 video= (avoids
+  # duplicates or a non-forced stale value), then append the forced mode.
+  sed -i 's/ video=HDMI-A-1:[^ ]*//g; s/[[:space:]]*$//' "$cmd"
   sed -i '1 s|$| video=HDMI-A-1:1920x1080@60e|' "$cmd"
 }
 if [[ "$BOARD" == "pi4" ]]; then

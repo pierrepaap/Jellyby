@@ -141,10 +141,10 @@ def load_players():
 def save_players(players):
     """Persist players.json (tokens gained via authenticate) atomically."""
     tmp = PLAYERS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"players": players}, f, indent=2)
         f.write("\n")
-    os.chmod(tmp, 0o600)
     os.replace(tmp, PLAYERS_PATH)
 
 
