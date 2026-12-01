@@ -427,6 +427,10 @@ static int adapter_open(const char *path) {
     l.log_addr_type[0] = CEC_LOG_ADDR_TYPE_PLAYBACK;
     l.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_PLAYBACK;
     l.all_device_types[0] = CEC_OP_ALL_DEVTYPE_PLAYBACK;
+    /* Advertise an RC source feature so the TV/projector forwards remote keys
+       (USER_CONTROL_PRESSED) to us. Without it a bare playback device never
+       receives remote keypresses over CEC; libCEC does the same. */
+    l.features[0][0] = CEC_OP_FEAT_RC_SRC_HAS_DEV_ROOT_MENU;
     if (ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &l) < 0)
       fprintf(stderr, "cec-kbd: %s: claiming a playback address failed: %s\n", path, strerror(errno));
   }
