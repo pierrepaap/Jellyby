@@ -197,6 +197,23 @@ ensure_boot_config() {
     fi
   done
 }
+
+# Keep HDMI driving a signal even when the projector/TV is asleep. Under the
+# full-KMS stack (dtoverlay=vc4-kms-v3d) the legacy hdmi_force_hotplug=1 is
+# IGNORED, and this image sets disable_fw_kms_setup=1 so the firmware adds no
+# video= line. The KMS-correct equivalent is a kernel cmdline video= parameter
+# whose trailing "e" forces the connector enabled regardless of hotplug/EDID.
+# Without it, powering the projector off and on drops the Pi's output to
+# "no input" until the HDMI cable is physically replugged.
+ensure_cmdline_hdmi() {
+  local cmd="$1"
+  [[ -f "$cmd" ]] || return 0
+  # already forced? leave it alone (idempotent, don't duplicate)
+  grep -qE 'video=HDMI-A-1:[^ ]*e' "$cmd" && return 0
+  # cmdline.txt must stay a single line; append the parameter to it.
+  sed -i 's/[[:space:]]*$//' "$cmd"
+  sed -i '1 s|$| video=HDMI-A-1:1920x1080@60e|' "$cmd"
+}
 if [[ "$BOARD" == "pi4" ]]; then
   BOOT_DIR="${JELLYBY_BOOT_DIR:-}"
   if [[ -z "$BOOT_DIR" ]]; then
@@ -207,6 +224,8 @@ if [[ "$BOARD" == "pi4" ]]; then
   if [[ -n "$BOOT_DIR" ]]; then
     echo "==> Ensuring boot config in $BOOT_DIR/config.txt"
     ensure_boot_config "$BOOT_DIR/config.txt"
+    echo "==> Forcing HDMI-A-1 always-on in $BOOT_DIR/cmdline.txt"
+    ensure_cmdline_hdmi "$BOOT_DIR/cmdline.txt"
   fi
 else
   # Armbian (Rockchip): no config.txt. The vendor kernel's DT already enables

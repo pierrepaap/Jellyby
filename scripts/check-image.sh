@@ -87,6 +87,7 @@ if [ "$BOARD" = "pi4" ]; then
   check "boot config has max_framebuffers=2" sudo grep -q 'max_framebuffers=2' "$CFG"
   check "boot config has disable_splash=1"  sudo grep -q 'disable_splash=1' "$CFG"
   check "kernel cmdline has root="           sudo grep -q 'root=' "$MNT/boot/firmware/cmdline.txt"
+  check "kernel cmdline forces HDMI-A-1 on"  sudo grep -qE 'video=HDMI-A-1:[^ ]*e' "$MNT/boot/firmware/cmdline.txt"
   check "HDMI audio default (asound.conf)"  sudo grep -q 'vc4hdmi0' "$MNT/etc/asound.conf"
   check "SSH enabled at first boot"         sudo test -f "$MNT/boot/firmware/ssh"
   check "default user configured"           sudo test -f "$MNT/boot/firmware/userconf.txt"

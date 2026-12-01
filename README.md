@@ -210,14 +210,21 @@ mpv --hwdec=rkmpp --msg-level=vd=v <video-file>        # look for "Using hardwar
 ## Using the launcher
 
 - **Home**: one tile per configured app.
-  - `mpv` tiles (Jellyfin/Emby) open the **browse view**: a continue-watching
-    row, then libraries → shows → seasons → episodes. OK on a title plays it in
-    mpv; the remote's **exit** key quits mpv and returns to the launcher.
-  - `browser` tiles open the URL in a Chromium tab; **exit** (`Ctrl+W`) closes
-    the tab.
+  - `mpv` tiles (Jellyfin/Emby) are marked **⌘ Browse** and open the **browse
+    view**: a continue-watching row, then libraries → shows → seasons →
+    episodes. OK on a title plays it in mpv; the remote's **exit** key quits
+    mpv and returns to the launcher.
+  - `browser` tiles open the URL in a Chromium tab.
+  - The remote's **Back / exit** button navigates *inside* the launcher (up one
+    level, or back to Home) — it no longer closes the kiosk. On a Jellyfin/Emby
+    tile that has no login yet you get a **Sign in** screen; add the username and
+    password in Settings (below) — no SSH needed.
 - **Settings** (menu key / gear tile, `F10`):
   - add, edit or delete apps with the **on-screen keyboard** (saved to
-    `/etc/jellyby/apps.json`);
+    `/etc/jellyby/apps.json`). For Jellyfin/Emby (`mpv`) tiles the editor also
+    has **User** / **Pass** fields — enter your server login there and it is
+    stored in `/etc/jellyby/players.json` (0600), no SSH required. A tile still
+    pointing at a shipped `*.local` example URL is tagged **example — edit me**;
   - network configuration (see [Network settings](#network-settings));
   - service states and **Reboot** / **Power off** (press twice to confirm).
 
@@ -303,6 +310,29 @@ remote's keys to it.
 - Low-level view of the bus: `cec-ctl -d /dev/cec0 --monitor` (from
   `v4l-utils`; stop `cec-kbd` first).
 
+### Projector shows "no signal" after standby
+
+If powering the projector/TV off and on leaves it on **"no input"** until you
+replug the HDMI cable, the Pi stopped driving the port when the display slept.
+Xorg blanking is already disabled, so the cause is HDMI hotplug under the
+full-KMS driver: the legacy `hdmi_force_hotplug=1` is **ignored** by
+`vc4-kms-v3d`, and this image sets `disable_fw_kms_setup=1`. The KMS-correct fix
+is a kernel cmdline `video=` parameter whose trailing `e` forces the connector
+enabled regardless of hotplug. New images set this automatically; on an existing
+install add it once (adjust the mode to your projector; `1920x1080@60` is a safe
+default) and reboot:
+
+```bash
+# append to the SINGLE line in /boot/firmware/cmdline.txt, then reboot
+sudo sed -i '1 s|$| video=HDMI-A-1:1920x1080@60e|' /boot/firmware/cmdline.txt
+sudo reboot
+```
+
+Check the connector name first with `for c in /sys/class/drm/*/status; do
+echo "$c $(cat $c)"; done` — on the Pi 4 it is `HDMI-A-1` (the port nearest
+USB-C, HDMI0). After reboot the Pi keeps a live 1080p signal even while the
+projector is asleep, so waking it shows the launcher immediately.
+
 ## readsb (ADS-B)
 
 The Pi runs **only readsb** and serves Beast output on TCP **30005**. The map
@@ -381,7 +411,28 @@ desktop browser with arrows / Enter / Backspace / F10 behaves like the remote:
 ./scripts/serve-local.sh    # then open http://127.0.0.1:8901
 ```
 
-It uses a temp copy of `files/etc/jellyby/apps.json`, so the repo is untouched.
+It uses a temp copy of `files/etc/jellyby/apps.json` and `players.json`, so the
+repo and your real credentials are untouched.
+
+### Updating the UI without reflashing
+
+The launcher UI is plain files, so iterating on it never needs a new image:
+
+1. Edit `files/opt/jellyby/www/{index.html,app.js,style.css}` (and
+   `files/opt/jellyby/server.py` for API changes).
+2. Test locally with `./scripts/serve-local.sh` (above).
+3. Deploy to a running board by copying the changed files and restarting the
+   web service — no reboot, no reflash:
+
+   ```bash
+   scp files/opt/jellyby/www/* pi@<board>:/tmp/www/        # then, on the board:
+   sudo cp /tmp/www/* /opt/jellyby/www/
+   sudo cp server.py mediaclient.py /opt/jellyby/ 2>/dev/null || true
+   sudo systemctl restart jellyby-web                      # kiosk picks it up on refresh
+   ```
+
+   (The kiosk browser reloads the page from the local server; a
+   `sudo systemctl restart jellyby-kiosk` forces an immediate refresh.)
 
 ### Image checks without booting
 
