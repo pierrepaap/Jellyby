@@ -51,7 +51,15 @@
           <span class="field-label">Item ID</span>
           <button id="field-item" class="field" type="button"></button>
         </div>
-        <p class="hint">Select a field and press OK to type with the on-screen keyboard. Playback: "mpv (native)" = Pi 4 hardware decode via MPV; "browser" = Chromium tab. Server: jellyfin/emby for mpv, plex/url for browser. Item ID: optional Jellyfin/Emby item to play (empty = latest added). Credentials go in /etc/jellyby/players.json over SSH.</p>
+        <div class="field-row cred-only">
+          <span class="field-label">User</span>
+          <button id="field-username" class="field" type="button"></button>
+        </div>
+        <div class="field-row cred-only">
+          <span class="field-label">Pass</span>
+          <button id="field-password" class="field" type="button"></button>
+        </div>
+        <p class="hint" id="form-hint"></p>
         <div class="btn-row">
           <button id="btn-save" class="btn primary" type="button">Save</button>
           <button id="btn-cancel" class="btn" type="button">Cancel</button>

@@ -234,5 +234,39 @@ class LauncherTest(unittest.TestCase):
                 v(bad)
 
 
+    # --- credentials (/api/players) ----------------------------------------
+
+    def test_players_credentials_flow(self):
+        # status never leaks the password/token, only a boolean
+        code, res = self.call("/api/players")
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["players"]["Jellyfin"]["hasCredentials"])
+        self.assertEqual(set(res["players"]["Jellyfin"].keys()), {"hasCredentials"})
+
+        # set credentials on a jellyfin mpv tile via the API (no SSH)
+        code, res = self.call("/api/players",
+                              {"name": "Jellyfin", "username": "bob", "password": "pw2"})
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["hasCredentials"])
+
+        # persisted server-side at 0600, password present on disk only
+        self.assertEqual(stat.S_IMODE(os.stat(self.players).st_mode), 0o600)
+        with open(self.players) as f:
+            disk = json.load(f)["players"]["Jellyfin"]
+        self.assertEqual(disk["username"], "bob")
+        self.assertEqual(disk["password"], "pw2")
+        # new credentials invalidate any cached token
+        self.assertNotIn("token", disk)
+
+        # rejected: credentials on a browser (non jellyfin/emby) tile
+        code, _ = self.call("/api/players",
+                            {"name": "Plex", "username": "x", "password": "y"})
+        self.assertEqual(code, 400)
+        # rejected: unknown tile
+        code, _ = self.call("/api/players",
+                            {"name": "Nope", "username": "x", "password": "y"})
+        self.assertEqual(code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

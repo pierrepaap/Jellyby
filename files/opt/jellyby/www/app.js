@@ -4,7 +4,8 @@ const state = {
   apps: [],
   view: "home",
   editingIndex: -1,
-  form: { name: "", url: "", type: "browser", server: "url", item: "" },
+  form: { name: "", url: "", type: "browser", server: "url", item: "", username: "", password: "" },
+  players: {},
   oskTarget: null,
   confirmAction: null,
   net: { interfaces: [], ifaceIdx: 0, mode: "dhcp", confirm: false },
@@ -25,7 +26,7 @@ const APP_SERVERS = [
   { value: "plex", label: "plex" },
 ];
 const OSK_LABELS = {
-  name: "Name", url: "URL", item: "Item ID",
+  name: "Name", url: "URL", item: "Item ID", username: "User", password: "Password",
   "net-address": "Address/CIDR", "net-gateway": "Gateway", "net-dns": "DNS (comma sep.)",
 };
 
@@ -424,6 +425,17 @@ function renderSettings() {
     url.textContent = app.url;
     info.appendChild(name);
     info.appendChild(url);
+    const tag = document.createElement("div");
+    tag.className = "app-tag";
+    if (isExample(app)) {
+      tag.classList.add("warn");
+      tag.textContent = "example \u2014 edit me";
+    } else if (wantsCreds(app)) {
+      const has = state.players[app.name] && state.players[app.name].hasCredentials;
+      tag.classList.add(has ? "ok" : "warn");
+      tag.textContent = has ? "signed in" : "sign-in needed";
+    }
+    if (tag.textContent) info.appendChild(tag);
     const edit = document.createElement("button");
     edit.className = "btn";
     edit.type = "button";
@@ -461,7 +473,19 @@ function renderForm() {
   $("#field-item").appendChild(fieldText(state.form.item || ""));
   $("#field-type").textContent = cycleLabel(APP_TYPES, state.form.type);
   $("#field-server").textContent = cycleLabel(APP_SERVERS, state.form.server);
+  $("#field-username").innerHTML = "";
+  $("#field-username").appendChild(fieldText(state.form.username || ""));
+  $("#field-password").innerHTML = "";
+  $("#field-password").appendChild(fieldText(maskPw(state.form.password || "")));
+  const wantsCreds = state.form.type === "mpv" &&
+    (state.form.server === "jellyfin" || state.form.server === "emby");
+  for (const el of document.querySelectorAll(".cred-only")) el.classList.toggle("hidden", !wantsCreds);
+  $("#form-hint").textContent = wantsCreds
+    ? "Playback mpv + server jellyfin/emby = this tile browses your server and plays natively (HEVC hwdec). URL is your server address, e.g. http://192.168.1.20:8096. User/Pass are your login for that server — enter them here, no SSH needed. Item ID is optional (a specific item to open)."
+    : "Playback browser = opens the URL in a tab. Use server plex or url. Select a field and press OK to type. Switch Playback to mpv and Server to jellyfin/emby to browse a library instead.";
 }
+
+function maskPw(v) { return v ? "\u2022".repeat(v.length) : ""; }
 
 function fieldText(value) {
   const span = document.createElement("span");
@@ -475,14 +499,14 @@ function fieldText(value) {
 function startEdit(i) {
   state.editingIndex = i;
   const a = state.apps[i];
-  state.form = { name: a.name, url: a.url, type: a.type || "browser", server: a.server || "url", item: a.item || "" };
+  state.form = { name: a.name, url: a.url, type: a.type || "browser", server: a.server || "url", item: a.item || "", username: "", password: "" };
   renderForm();
   $("#field-name").focus();
 }
 
 function startAdd() {
   state.editingIndex = state.apps.length;
-  state.form = { name: "", url: "http://", type: "browser", server: "url", item: "" };
+  state.form = { name: "", url: "http://", type: "browser", server: "url", item: "", username: "", password: "" };
   renderForm();
   $("#field-name").focus();
 }
@@ -509,6 +533,19 @@ async function saveForm() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ apps }),
     });
+    if ((state.form.type === "mpv") &&
+        (state.form.server === "jellyfin" || state.form.server === "emby") &&
+        (state.form.username || state.form.password)) {
+      try {
+        await api("/api/players", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, username: state.form.username.trim(), password: state.form.password }),
+        });
+      } catch (e) {
+        showToast("Saved tile, but credentials failed: " + e.message, true);
+      }
+    }
     showToast("Saved");
     state.editingIndex = -1;
     await loadConfig();
@@ -605,6 +642,8 @@ const OSK_ROWS = [
   ["@", ":", "_", ",", "⌫", "␣", "OK", "CANCEL"],
 ];
 
+function oskDisplay() { return state.oskTarget === "password" ? maskPw(oskValue()) : oskValue(); }
+
 function oskValue() {
   const t = state.oskTarget;
   if (!t) return "";
@@ -622,7 +661,7 @@ function oskSet(v) {
 function openOsk(target) {
   state.oskTarget = target;
   state.oskOriginal = oskValue();
-  $("#osk-target").textContent = (OSK_LABELS[target] || target) + ": " + oskValue();
+  $("#osk-target").textContent = (OSK_LABELS[target] || target) + ": " + oskDisplay();
   const osk = $("#osk");
   osk.innerHTML = "";
   for (const row of OSK_ROWS) {
@@ -662,7 +701,7 @@ function oskPress(k) {
   else if (k === "␣") v += " ";
   else v += k;
   oskSet(v);
-  $("#osk-target").textContent = (OSK_LABELS[state.oskTarget] || state.oskTarget) + ": " + v;
+  $("#osk-target").textContent = (OSK_LABELS[state.oskTarget] || state.oskTarget) + ": " + (state.oskTarget === "password" ? maskPw(v) : v);
 }
 
 /* ---------- status & system ---------- */
@@ -716,8 +755,20 @@ async function systemAction(action, btn) {
 async function loadConfig() {
   const data = await api("/api/config");
   state.apps = data.apps || [];
+  try {
+    const pl = await api("/api/players");
+    state.players = pl.players || {};
+  } catch (e) {
+    state.players = {};
+  }
   renderHome();
   renderSettings();
+}
+
+/* A tile still pointing at a shipped *.local example URL has never been edited. */
+function isExample(app) { return /\.local(:|\/|$)/i.test(app.url || ""); }
+function wantsCreds(app) {
+  return app.type === "mpv" && (app.server === "jellyfin" || app.server === "emby");
 }
 
 $("#btn-add").addEventListener("click", startAdd);
@@ -726,6 +777,8 @@ $("#btn-cancel").addEventListener("click", cancelForm);
 $("#field-name").addEventListener("click", () => { state.lastTarget = "name"; openOsk("name"); });
 $("#field-url").addEventListener("click", () => { state.lastTarget = "url"; openOsk("url"); });
 $("#field-item").addEventListener("click", () => { state.lastTarget = "item"; openOsk("item"); });
+$("#field-username").addEventListener("click", () => { state.lastTarget = "username"; openOsk("username"); });
+$("#field-password").addEventListener("click", () => { state.lastTarget = "password"; openOsk("password"); });
 $("#field-type").addEventListener("click", (e) => {
   const dir = Number(e.target.dataset.dir || 1);
   state.form.type = cycleValue(APP_TYPES, state.form.type, dir);

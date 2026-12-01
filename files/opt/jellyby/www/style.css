@@ -242,3 +242,8 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
 .empty-icon { font-size: 72px; line-height: 1; margin-bottom: 18px; }
 .empty-title { font-size: 34px; font-weight: 700; margin-bottom: 14px; }
 .empty-body { font-size: 20px; color: var(--muted); max-width: 640px; line-height: 1.5; margin: 0; }
+
+/* settings: per-tile credential / example status */
+.app-tag { font-size: 12px; font-weight: 700; margin-top: 3px; }
+.app-tag.ok { color: #5cd67a; }
+.app-tag.warn { color: #ffcf5c; }

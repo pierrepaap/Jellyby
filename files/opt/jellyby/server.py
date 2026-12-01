@@ -363,6 +363,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"services": service_status()})
         if path == "/api/network":
             return self._json(network_state())
+        if path == "/api/players":
+            players = load_players()
+            out = {}
+            for name, cred in players.items():
+                has = bool(str(cred.get("username", "")) and str(cred.get("password", "")))
+                out[name] = {"hasCredentials": has}
+            return self._json({"players": out})
         if path.startswith("/api/media/"):
             return self._do_media_get(path)
         return self._json({"error": "not found"}, 404)
@@ -417,6 +424,37 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 return self._json({"error": f"cannot save config: {e}"}, 500)
             return self._json({"ok": True, "apps": apps["apps"]})
+        if path == "/api/players":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return self._json({"error": "invalid JSON body"}, 400)
+            name = str(payload.get("name", "")).strip()
+            username = str(payload.get("username", "")).strip()
+            password = str(payload.get("password", ""))
+            if not name or len(name) > 40:
+                return self._json({"error": "app name must be 1-40 characters"}, 400)
+            if len(username) > 128 or len(password) > 256:
+                return self._json({"error": "username/password too long"}, 400)
+            app = find_app(name)
+            if app is None:
+                return self._json({"error": f"no app named {name!r}"}, 404)
+            if app.get("type") != "mpv" or app.get("server") not in MPV_SERVERS:
+                return self._json({"error": "credentials apply only to jellyfin/emby mpv tiles"}, 400)
+            players = load_players()
+            cred = players.get(name, {})
+            cred["username"] = username
+            cred["password"] = password
+            # new credentials invalidate any cached token so the next browse re-auths
+            cred.pop("token", None)
+            cred.pop("user_id", None)
+            players[name] = cred
+            try:
+                save_players(players)
+            except OSError as e:
+                return self._json({"error": f"cannot save credentials: {e}"}, 500)
+            return self._json({"ok": True, "name": name,
+                               "hasCredentials": bool(username and password)})
         if path == "/api/launch":
             try:
                 payload = json.loads(raw.decode("utf-8"))
