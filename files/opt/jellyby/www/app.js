@@ -32,7 +32,11 @@ const OSK_LABELS = {
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  if (!r.ok) {
+    const e = new Error(data.error || ("HTTP " + r.status));
+    e.status = r.status;
+    throw e;
+  }
   return data;
 }
 
@@ -193,7 +197,8 @@ function renderHome() {
       span.textContent = app.name;
       const badge = document.createElement("em");
       badge.className = "tile-badge";
-      badge.textContent = "MPV";
+      badge.textContent = "\u2318 Browse";
+      b.title = "Open " + app.name + " library";
       b.appendChild(span);
       b.appendChild(badge);
       b.addEventListener("click", () => openMedia(app));
@@ -276,21 +281,57 @@ async function loadMedia() {
     renderMedia();
   } catch (err) {
     grid.innerHTML = "";
-    const e = document.createElement("p");
-    e.className = "hint";
-    e.textContent = err.message + " — check the server URL and the credentials in /etc/jellyby/players.json (SSH)";
-    grid.appendChild(e);
+    grid.appendChild(emptyState(err));
   }
+}
+
+/* Large, couch-readable empty / error state for the media view.
+   Branches on the HTTP status the server set:
+     400 -> no credentials yet (sign in)
+     502 -> auth failed or server unreachable
+     else -> generic. */
+function emptyState(err) {
+  const app = state.media.app || { name: "this server" };
+  const box = document.createElement("div");
+  box.className = "empty-state";
+  let icon = "\u26a0", title = "Something went wrong", body = "";
+  const status = err && err.status;
+  const msg = (err && err.message) || "";
+  if (status === 400 || /no credentials/i.test(msg)) {
+    icon = "\ud83d\udd11";
+    title = "Sign in to " + app.name;
+    body = "No account is configured yet. Open Settings (Menu key), edit the "
+         + app.name + " tile, and enter the username and password for your "
+         + app.name + " server.";
+  } else if (status === 502 || /auth|unauthor|login|token/i.test(msg)) {
+    icon = "\ud83d\udeab";
+    title = "Could not reach " + app.name;
+    body = "The server rejected the login or could not be reached. Check that "
+         + app.name + " is online and that the username, password and server "
+         + "address in Settings are correct.";
+  } else {
+    body = "Could not load the library. Check the server address and your "
+         + "account in Settings.";
+  }
+  const i = document.createElement("div"); i.className = "empty-icon"; i.textContent = icon;
+  const h = document.createElement("div"); h.className = "empty-title"; h.textContent = title;
+  const p = document.createElement("p"); p.className = "empty-body"; p.textContent = body;
+  box.appendChild(i); box.appendChild(h); box.appendChild(p);
+  return box;
 }
 
 function renderMedia() {
   const grid = $("#media-grid");
   grid.innerHTML = "";
   if (!state.media.items.length) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "nothing here — check the server credentials in /etc/jellyby/players.json over SSH";
-    grid.appendChild(p);
+    const box = document.createElement("div");
+    box.className = "empty-state";
+    const i = document.createElement("div"); i.className = "empty-icon"; i.textContent = "\ud83d\udcfa";
+    const h = document.createElement("div"); h.className = "empty-title"; h.textContent = "Nothing here yet";
+    const p = document.createElement("p"); p.className = "empty-body";
+    p.textContent = "This library is empty. Add media to your server, or press Back to choose another library.";
+    box.appendChild(i); box.appendChild(h); box.appendChild(p);
+    grid.appendChild(box);
     return;
   }
   for (const it of state.media.items) {

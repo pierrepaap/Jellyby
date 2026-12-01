@@ -226,3 +226,19 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   border-radius: 6px;
   padding: 3px 8px;
 }
+
+/* large, couch-readable empty / error state (media view) */
+.empty-state {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 55vh;
+  padding: 40px 20px;
+  color: var(--text);
+}
+.empty-icon { font-size: 72px; line-height: 1; margin-bottom: 18px; }
+.empty-title { font-size: 34px; font-weight: 700; margin-bottom: 14px; }
+.empty-body { font-size: 20px; color: var(--muted); max-width: 640px; line-height: 1.5; margin: 0; }
