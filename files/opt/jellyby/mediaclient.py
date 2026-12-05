@@ -64,11 +64,12 @@ class MediaClient:
 
     def _req(self, path, method="GET", payload=None, token=None, raw=False):
         data = None
-        headers = {"X-Emby-Authorization": CLIENT_HDR, "Accept": "application/json"}
         if token is None:
             token = self.token
-        if token:
-            headers["X-Emby-Token"] = token
+        # Jellyfin 12.x / modern Emby require the standard Authorization header;
+        # the session token rides inside it as Token="...", not X-Emby-Token.
+        auth = CLIENT_HDR + (', Token="' + token + '"' if token else '')
+        headers = {"Authorization": auth, "Accept": "application/json"}
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
