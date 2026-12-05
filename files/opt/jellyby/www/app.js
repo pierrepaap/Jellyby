@@ -10,7 +10,7 @@ const state = {
   confirmAction: null,
   net: { interfaces: [], ifaceIdx: 0, mode: "dhcp", confirm: false },
   netForm: { address: "", gateway: "", dns: "" },
-  media: { app: null, stack: [], items: [] },
+  media: { app: null, stack: [], items: [], sections: null },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -292,25 +292,32 @@ async function loadMedia() {
   $("#media-crumb").textContent =
     state.media.app.name + (stack.length ? " › " + stack.map((s) => s.name).join(" › ") : "");
   try {
-    let items = [];
     if (!stack.length) {
+      // Top level: build native-Jellyfin-style sections (one titled row per
+      // type) instead of one flat grid. Continue Watching first, then the
+      // libraries as their own row.
       const [libs, res] = await Promise.all([
         api("/api/media/libraries?" + mediaQ()),
         api("/api/media/resume?" + mediaQ()).catch(() => ({ items: [] })),
       ]);
+      const resume = [];
       for (const it of (res.items || [])) {
-        if (!it.isFolder && it.resume > 0) items.push(Object.assign({ resumed: true }, it));
+        if (!it.isFolder && it.resume > 0) resume.push(Object.assign({ resumed: true }, it));
       }
-      items = items.concat(libs.items || []);
+      const sections = [];
+      if (resume.length) sections.push({ title: "Continue Watching", items: resume });
+      if ((libs.items || []).length) sections.push({ title: "Libraries", items: libs.items });
+      state.media.sections = sections;
+      state.media.items = [];
     } else {
       const top = stack[stack.length - 1];
       const data = await api("/api/media/items?" + mediaQ() +
         "&parent=" + encodeURIComponent(top.id) +
         "&type=" + encodeURIComponent(top.type || "") +
         "&series=" + encodeURIComponent(top.series || ""));
-      items = data.items || [];
+      state.media.sections = null;
+      state.media.items = data.items || [];
     }
-    state.media.items = items;
     renderMedia();
   } catch (err) {
     grid.innerHTML = "";
@@ -353,47 +360,77 @@ function emptyState(err) {
   return box;
 }
 
+function mediaTile(it) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "media-tile" + (it.resumed ? " resumed" : "");
+  if (it.poster) {
+    const img = document.createElement("img");
+    img.className = "media-poster";
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = "/api/media/poster?" + mediaQ() + "&item=" + encodeURIComponent(it.id);
+    img.addEventListener("error", () => img.remove());
+    b.appendChild(img);
+  }
+  const label = document.createElement("span");
+  label.className = "media-label";
+  label.textContent = (it.resumed ? "▶ " : "") + it.name +
+    (it.series ? " · " + it.series : "");
+  b.appendChild(label);
+  if (!it.isFolder && it.resume > 0) {
+    const r = document.createElement("em");
+    r.className = "media-resume";
+    r.textContent = fmtTicks(it.resume);
+    b.appendChild(r);
+  }
+  b.addEventListener("click", () => mediaSelect(it));
+  return b;
+}
+
+function mediaEmpty(grid) {
+  const box = document.createElement("div");
+  box.className = "empty-state";
+  const i = document.createElement("div"); i.className = "empty-icon"; i.textContent = "\ud83d\udcfa";
+  const h = document.createElement("div"); h.className = "empty-title"; h.textContent = "Nothing here yet";
+  const p = document.createElement("p"); p.className = "empty-body";
+  p.textContent = "This library is empty. Add media to your server, or press Back to choose another library.";
+  box.appendChild(i); box.appendChild(h); box.appendChild(p);
+  grid.appendChild(box);
+}
+
 function renderMedia() {
   const grid = $("#media-grid");
   grid.innerHTML = "";
-  if (!state.media.items.length) {
-    const box = document.createElement("div");
-    box.className = "empty-state";
-    const i = document.createElement("div"); i.className = "empty-icon"; i.textContent = "\ud83d\udcfa";
-    const h = document.createElement("div"); h.className = "empty-title"; h.textContent = "Nothing here yet";
-    const p = document.createElement("p"); p.className = "empty-body";
-    p.textContent = "This library is empty. Add media to your server, or press Back to choose another library.";
-    box.appendChild(i); box.appendChild(h); box.appendChild(p);
-    grid.appendChild(box);
+  const sections = state.media.sections;
+  if (sections) {
+    // Top level: native-style titled rows, one per type. The container is a
+    // vertical stack of rows (not a grid); each row scrolls horizontally.
+    grid.classList.add("media-sectioned");
+    grid.classList.remove("media-grid");
+    if (!sections.length) { mediaEmpty(grid); return; }
+    for (const sec of sections) {
+      const wrap = document.createElement("div");
+      wrap.className = "media-section";
+      const h = document.createElement("h2");
+      h.className = "media-section-title";
+      h.textContent = sec.title;
+      wrap.appendChild(h);
+      const row = document.createElement("div");
+      row.className = "media-row";
+      for (const it of sec.items) row.appendChild(mediaTile(it));
+      wrap.appendChild(row);
+      grid.appendChild(wrap);
+    }
+    const els = focusables();
+    if (els.length) els[0].focus();
     return;
   }
-  for (const it of state.media.items) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "media-tile" + (it.resumed ? " resumed" : "");
-    if (it.poster) {
-      const img = document.createElement("img");
-      img.className = "media-poster";
-      img.loading = "lazy";
-      img.alt = "";
-      img.src = "/api/media/poster?" + mediaQ() + "&item=" + encodeURIComponent(it.id);
-      img.addEventListener("error", () => img.remove());
-      b.appendChild(img);
-    }
-    const label = document.createElement("span");
-    label.className = "media-label";
-    label.textContent = (it.resumed ? "▶ " : "") + it.name +
-      (it.series ? " · " + it.series : "");
-    b.appendChild(label);
-    if (!it.isFolder && it.resume > 0) {
-      const r = document.createElement("em");
-      r.className = "media-resume";
-      r.textContent = fmtTicks(it.resume);
-      b.appendChild(r);
-    }
-    b.addEventListener("click", () => mediaSelect(it));
-    grid.appendChild(b);
-  }
+  // Deeper levels (inside a library / series): the classic wrapping grid.
+  grid.classList.add("media-grid");
+  grid.classList.remove("media-sectioned");
+  if (!state.media.items.length) { mediaEmpty(grid); return; }
+  for (const it of state.media.items) grid.appendChild(mediaTile(it));
   const els = focusables();
   if (els.length) els[0].focus();
 }
