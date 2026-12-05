@@ -54,7 +54,14 @@ function showToast(msg, isError) {
 function navRoot() {
   if (state.oskTarget) return $("#osk");
   if (state.view === "media") return $("#view-media .nav-scope");
-  return state.view === "settings" ? $("#view-settings .nav-scope") : $("#tiles");
+  if (state.view === "settings") {
+    // While the edit form is open it is a modal: trap focus inside it so the
+    // d-pad can reach every field + Save/Cancel and never wanders into the
+    // app list / network / system controls behind it.
+    if (state.editingIndex >= 0) return $("#app-form");
+    return $("#view-settings .nav-scope");
+  }
+  return $("#tiles");
 }
 
 function focusables() {
@@ -91,7 +98,16 @@ function moveFocus(dx, dy) {
       best = el;
     }
   }
-  if (best) best.focus();
+  if (best) { best.focus(); return; }
+  // Fallback: geometric search found nothing in this direction (collinear rows,
+  // gaps, or an isolated button). Move linearly in DOM order so navigation is
+  // predictable and NOTHING is ever unreachable. Vertical = next/prev element;
+  // horizontal falls back to vertical too (single-column sections).
+  if (!inList) { els[0].focus(); return; }
+  const idx = els.indexOf(cur);
+  const step = (dy > 0 || dx > 0) ? 1 : -1;
+  const next = els[idx + step];
+  if (next) next.focus();
 }
 
 function cycleValue(list, current, dir) {
@@ -118,16 +134,32 @@ function goBack() {
 
 document.addEventListener("keydown", (e) => {
   if (state.oskTarget) {
+    // A physically-attached keyboard (USB, phone-as-keyboard, air-mouse) types
+    // straight into the field — far faster than d-pad-picking each key.
     if (e.key.startsWith("Arrow")) {
       e.preventDefault();
       const map = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
       moveFocus(...map[e.key]);
-    } else if (e.key === "Backspace" || e.key === "Escape") {
+    } else if (e.key === "Enter") {
+      // Enter activates a focused on-screen key, otherwise accepts the field.
       e.preventDefault();
-      closeOsk(false);
-    } else if (e.key === " " && document.activeElement && document.activeElement.tagName === "BUTTON") {
+      const el = document.activeElement;
+      if (el && el.classList && el.classList.contains("osk-key")) el.click();
+      else closeOsk(true);
+    } else if (e.key === "Backspace") {
       e.preventDefault();
-      document.activeElement.click();
+      oskType("\b");            // delete one char (does NOT close the keyboard)
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeOsk(false);          // Escape cancels
+    } else if (e.key === " ") {
+      e.preventDefault();
+      const el = document.activeElement;
+      if (el && el.classList && el.classList.contains("osk-key")) el.click();
+      else oskType(" ");
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      oskType(e.key);           // printable char from a real keyboard
     }
     return;
   }
@@ -463,6 +495,8 @@ function renderForm() {
   const form = $("#app-form");
   const editing = state.editingIndex >= 0;
   form.classList.toggle("hidden", !editing);
+  form.classList.toggle("form-modal", editing);
+  document.body.classList.toggle("modal-open", editing);
   if (!editing) return;
   $("#form-title").textContent = state.editingIndex < state.apps.length ? "Edit app" : "Add app";
   $("#field-name").innerHTML = "";
@@ -692,16 +726,28 @@ function closeOsk(accept) {
   }
 }
 
-function oskPress(k) {
+function oskRefreshLabel(v) {
+  $("#osk-target").textContent = (OSK_LABELS[state.oskTarget] || state.oskTarget)
+    + ": " + (state.oskTarget === "password" ? maskPw(v) : v);
+}
+
+// Append / edit the field text. ch "\b" = backspace, " " = space, else literal.
+function oskType(ch) {
   if (!state.oskTarget) return;
   let v = oskValue();
+  if (ch === "\b") v = v.slice(0, -1);
+  else v += ch;
+  oskSet(v);
+  oskRefreshLabel(v);
+}
+
+function oskPress(k) {
+  if (!state.oskTarget) return;
   if (k === "OK") return closeOsk(true);
   if (k === "CANCEL") return closeOsk(false);
-  if (k === "⌫") v = v.slice(0, -1);
-  else if (k === "␣") v += " ";
-  else v += k;
-  oskSet(v);
-  $("#osk-target").textContent = (OSK_LABELS[state.oskTarget] || state.oskTarget) + ": " + (state.oskTarget === "password" ? maskPw(v) : v);
+  if (k === "⌫") return oskType("\b");
+  if (k === "␣") return oskType(" ");
+  oskType(k);
 }
 
 /* ---------- status & system ---------- */
