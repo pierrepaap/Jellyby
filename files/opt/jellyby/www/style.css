@@ -269,3 +269,35 @@ body.modal-open main { filter: blur(1px) brightness(0.6); pointer-events: none; 
 #app-form.form-modal h3 { margin-top: 0; font-size: 22px; color: var(--accent); }
 #app-form.form-modal .field-label { width: 72px; }
 .osk-hint { margin: 12px 2px 0; font-size: 13px; }
+
+/* ---- Media browse: native-Jellyfin-style sectioned rows (top level) ---- */
+/* The top-level media container becomes a vertical stack of titled rows,
+   each scrolling horizontally. Deeper levels keep the .media-grid layout. */
+.media-sectioned {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.media-section { display: flex; flex-direction: column; gap: 10px; }
+.media-section-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #e8eef7;
+}
+.media-row {
+  display: flex;
+  flex-direction: row;
+  gap: 16px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-snap-type: x proximity;
+}
+/* In a row, tiles keep a fixed width (grid auto-fill does not apply here). */
+.media-row .media-tile {
+  flex: 0 0 190px;
+  width: 190px;
+  scroll-snap-align: start;
+}
+/* Keep focus visible as the row scrolls to the focused tile. */
+.media-row .media-tile:focus { scroll-snap-align: center; }
