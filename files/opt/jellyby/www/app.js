@@ -8,7 +8,7 @@ const state = {
   players: {},
   oskTarget: null,
   confirmAction: null,
-  net: { interfaces: [], ifaceIdx: 0, mode: "dhcp", confirm: false },
+  net: { interfaces: [], ifaceIdx: 0, mode: "dhcp", confirm: false, synced: false },
   netForm: { address: "", gateway: "", dns: "" },
   media: { app: null, stack: [], items: [], sections: null },
 };
@@ -177,6 +177,16 @@ document.addEventListener("keydown", (e) => {
     case "ArrowDown": e.preventDefault(); moveFocus(0, 1); break;
     case "ArrowLeft": e.preventDefault(); moveFocus(-1, 0); break;
     case "ArrowRight": e.preventDefault(); moveFocus(1, 0); break;
+    case "Enter":
+      // A real keyboard's Enter (and the remote OK, which arrives as Enter)
+      // should activate the focused control everywhere, not only inside the
+      // on-screen keyboard. Without this, Enter did nothing on the network /
+      // settings fields, so a USB keyboard was useless there.
+      if (cur && (cur.tagName === "BUTTON" || cur.tagName === "A")) {
+        e.preventDefault();
+        cur.click();
+      }
+      break;
     case "Backspace":
     case "Escape":
       e.preventDefault();
@@ -205,7 +215,7 @@ function setView(view) {
   $("#view-settings").classList.toggle("hidden", view !== "settings");
   $("#view-media").classList.toggle("hidden", view !== "media");
   $("#view-label").textContent = view;
-  if (view === "settings") { refreshStatus(); refreshNet(); }
+  if (view === "settings") { state.net.synced = false; refreshStatus(); refreshNet(); }
   const els = focusables();
   if (els.length) els[0].focus();
 }
@@ -293,20 +303,31 @@ async function loadMedia() {
     state.media.app.name + (stack.length ? " › " + stack.map((s) => s.name).join(" › ") : "");
   try {
     if (!stack.length) {
-      // Top level: build native-Jellyfin-style sections (one titled row per
-      // type) instead of one flat grid. Continue Watching first, then the
-      // libraries as their own row.
-      const [libs, res] = await Promise.all([
-        api("/api/media/libraries?" + mediaQ()),
-        api("/api/media/resume?" + mediaQ()).catch(() => ({ items: [] })),
-      ]);
-      const resume = [];
-      for (const it of (res.items || [])) {
-        if (!it.isFolder && it.resume > 0) resume.push(Object.assign({ resumed: true }, it));
+      // Top level: native-Jellyfin-style sections (one titled row per content
+      // area) from the server's /api/media/home: Continue Watching, Next Up,
+      // Latest in <library>, then the Libraries row. If that endpoint is not
+      // available (older server.py), fall back to libraries + resume only.
+      let sections;
+      try {
+        const home = await api("/api/media/home?" + mediaQ());
+        sections = (home.sections || []).map((s) => ({
+          title: s.title,
+          items: (s.items || []).map((it) =>
+            (!it.isFolder && it.resume > 0) ? Object.assign({ resumed: true }, it) : it),
+        })).filter((s) => s.items.length);
+      } catch (e) {
+        const [libs, res] = await Promise.all([
+          api("/api/media/libraries?" + mediaQ()),
+          api("/api/media/resume?" + mediaQ()).catch(() => ({ items: [] })),
+        ]);
+        const resume = [];
+        for (const it of (res.items || [])) {
+          if (!it.isFolder && it.resume > 0) resume.push(Object.assign({ resumed: true }, it));
+        }
+        sections = [];
+        if (resume.length) sections.push({ title: "Continue Watching", items: resume });
+        if ((libs.items || []).length) sections.push({ title: "Libraries", items: libs.items });
       }
-      const sections = [];
-      if (resume.length) sections.push({ title: "Continue Watching", items: resume });
-      if ((libs.items || []).length) sections.push({ title: "Libraries", items: libs.items });
       state.media.sections = sections;
       state.media.items = [];
     } else {
@@ -655,6 +676,20 @@ async function refreshNet() {
     }
     if (state.net.ifaceIdx >= state.net.interfaces.length) state.net.ifaceIdx = 0;
     const cur = state.net.interfaces[state.net.ifaceIdx];
+    // Reflect the ACTUAL applied config the first time we see it, so the UI
+    // doesn't always boot showing "DHCP" when the box is really on a static
+    // address (which looked like the saved settings had been lost). Only do
+    // this once per load so a user toggling Mode afterwards isn't overridden
+    // by the 10s auto-refresh.
+    if (!state.net.synced) {
+      state.net.mode = (cur.method || "").indexOf("manual") >= 0 ? "static" : "dhcp";
+      if (state.net.mode === "static") {
+        if (!state.netForm.address) state.netForm.address = cur.address || "";
+        if (!state.netForm.gateway) state.netForm.gateway = cur.gateway || "";
+        if (!state.netForm.dns) state.netForm.dns = (cur.dns || []).join(",");
+      }
+      state.net.synced = true;
+    }
     $("#net-current").textContent =
       state.net.interfaces.map((i) =>
         `${i.name} (${i.type}): ${i.state}${i.address ? " " + i.address : ""}${i.method ? " via " + i.method : ""}`
