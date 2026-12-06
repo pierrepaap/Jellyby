@@ -41,6 +41,12 @@ class FakeJellyfin(BaseHTTPRequestHandler):
 
     def _authed(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        # Modern Jellyfin 12.x / Emby carry the session token inside the
+        # Authorization header as Token="...", which mediaclient.py now sends.
+        # Accept that scheme as well as the legacy X-Emby-Token / api_key forms.
+        auth = self.headers.get("Authorization", "")
+        if ('Token="' + TOKEN + '"') in auth:
+            return True
         return self.headers.get("X-Emby-Token") == TOKEN or q.get("api_key") == [TOKEN]
 
     def do_POST(self):

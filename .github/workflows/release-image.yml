@@ -105,6 +105,9 @@ jobs:
       - name: Run setup.sh in chroot (ARM64 under qemu-user-static)
         env:
           MPV_DEBS: ${{ matrix.board == 'zero3' && vars.ZERO3_MPV_DEBS || '' }}
+          # Stamp the image with its release tag (published release) or the short
+          # commit for a manual test build, so the device reports its build.
+          JELLYBY_VERSION: ${{ github.event.release.tag_name || format('dev-{0}', github.sha) }}
         run: |
           # resolv.conf is often a symlink into /run (systemd-resolved): park
           # it and put a real file in place for the chroot's apt, restore after.
@@ -124,6 +127,7 @@ jobs:
           git archive HEAD | sudo tar -x -C /mnt/jb-root/root/Jellyby
           sudo chroot /mnt/jb-root /usr/bin/qemu-aarch64-static /usr/bin/env \
             JELLYBY_OFFLINE=1 JELLYBY_BOARD="$BOARD" JELLYBY_MPV_DEBS="$MPV_DEBS" \
+            JELLYBY_VERSION="$JELLYBY_VERSION" \
             /bin/bash -c "cd /root/Jellyby && ./setup.sh"
           if [ "$BOARD" = "pi4" ]; then
             sudo umount /mnt/jb-root/boot/firmware
