@@ -16,6 +16,8 @@ Serves the kiosk UI from /opt/jellyby/www and a small API on 127.0.0.1:8901:
   GET  /api/media/items?app=<name>&parent=<id>[&type=..&series=..]
                                           -> children (folders, seasons, episodes)
   GET  /api/media/resume?app=<name>      -> continue-watching items
+  GET  /api/media/home?app=<name>        -> native-style home sections
+                            (Continue Watching, Next Up, Latest in <lib>, Libraries)
   GET  /api/media/poster?app=<name>&item=<id> -> poster image bytes (token stays server-side)
   POST /api/media/play    -> {"app":..., "item":...} resolve a direct stream URL
                             and launch system mpv via play.sh (browser fallback)
@@ -389,6 +391,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"app": app["name"], "items": client.libraries()})
             if path == "/api/media/resume":
                 return self._json({"app": app["name"], "items": client.resume()})
+            if path == "/api/media/home":
+                return self._json({"app": app["name"],
+                                   "sections": client.home_sections()})
             if path == "/api/media/items":
                 q = self._query()
                 parent = str(q.get("parent", "")).strip()
