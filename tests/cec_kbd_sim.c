@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
   expect("answers OSD name", tx_log, "40 47 4a 65 6c 6c 79 62 79|");
   expect("active source after set stream path", tx_log, "4f 82 10 00|4f 82 10 00|");
   expect("select -> enter", key_log, "28+ 28- ");
-  expect("exit -> ctrl+w", key_log, "29+ 17+ 17- 29- ");
+  expect("exit -> backspace", key_log, "14+ 14- ");
   expect("number5 -> 5", key_log, "6+ 6- ");
   if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
   fprintf(stderr, "cec-kbd simulation: all checks passed\n");
