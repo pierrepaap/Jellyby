@@ -132,6 +132,8 @@ button:focus, a:focus, .field:focus {
 .badge b { color: var(--text); font-weight: 600; }
 .badge .ok { color: #5cd67a; }
 .badge .bad { color: var(--danger); }
+/* Release stamp badge: muted, pushed to the end of the status row. */
+.badge-version { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 #osk-overlay {
   position: fixed;

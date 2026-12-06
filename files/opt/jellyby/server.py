@@ -6,7 +6,7 @@ Serves the kiosk UI from /opt/jellyby/www and a small API on 127.0.0.1:8901:
   GET  /static/<file>    -> static assets
   GET  /api/config       -> current app list (/etc/jellyby/apps.json)
   POST /api/config       -> replace app list (typed entries, see validate_apps)
-  GET  /api/status       -> systemd state of the Jellyby services
+  GET  /api/status       -> systemd state of the Jellyby services + release version
   POST /api/launch       -> {"name": ...} launch an app (mpv tile -> native MPV on
                             DISPLAY :0 via play.sh; browser tile or mpv fallback
                             -> caller opens the browser tab)
@@ -46,6 +46,18 @@ CONFIG_PATH = os.environ.get("JELLYBY_CONFIG", "/etc/jellyby/apps.json")
 PLAYERS_PATH = os.environ.get("JELLYBY_PLAYERS", "/etc/jellyby/players.json")
 PLAY_SH = os.environ.get("JELLYBY_PLAY_SH", "/opt/jellyby/play.sh")
 NETAPPLY_SH = "/opt/jellyby/netapply.sh"
+# Build/release stamp written by setup.sh (release tag in CI, else the short
+# commit or "dev"). Read lazily so an unstamped dev checkout just shows "dev".
+VERSION_PATH = os.environ.get("JELLYBY_VERSION_FILE", "/etc/jellyby/version")
+
+
+def read_version():
+    try:
+        with open(VERSION_PATH, "r") as f:
+            v = f.read().strip()
+        return v or "dev"
+    except Exception:
+        return "dev"
 MAX_APPS = 24
 MAX_BODY = 65536
 URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
@@ -362,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return self._json(load_apps())
         if path == "/api/status":
-            return self._json({"services": service_status()})
+            return self._json({"services": service_status(), "version": read_version()})
         if path == "/api/network":
             return self._json(network_state())
         if path == "/api/players":

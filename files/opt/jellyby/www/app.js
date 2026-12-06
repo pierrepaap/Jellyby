@@ -842,6 +842,13 @@ async function refreshStatus() {
       b.appendChild(val);
       box.appendChild(b);
     }
+    // Release stamp so the device can tell you which Jellyby build it runs.
+    if (data.version) {
+      const ver = document.createElement("span");
+      ver.className = "badge badge-version";
+      ver.textContent = "Jellyby " + data.version;
+      box.appendChild(ver);
+    }
   } catch (err) {
     /* ignore */
   }

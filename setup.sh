@@ -136,6 +136,13 @@ cp -r "$FILES/opt/jellyby/." /opt/jellyby/
 install -m 644 "$FILES/opt/jellyby/mpv/board-$BOARD.conf" /opt/jellyby/mpv/board.conf
 echo "$BOARD" > /etc/jellyby/board
 chmod 644 /etc/jellyby/board
+# Release stamp: CI passes JELLYBY_VERSION (release tag or commit); a plain
+# local './setup.sh' leaves it unset and the launcher just shows "dev". This is
+# the only on-device trace of which Jellyby build the image was cut from.
+if [[ -n "${JELLYBY_VERSION:-}" ]]; then
+  echo "$JELLYBY_VERSION" > /etc/jellyby/version
+  chmod 644 /etc/jellyby/version
+fi
 if [[ "$BOARD" == "zero3" ]]; then
   install -d /etc/udev/rules.d
   install -m 644 "$FILES/etc/udev/rules.d/99-jellyby-rockchip.rules" /etc/udev/rules.d/99-jellyby-rockchip.rules
