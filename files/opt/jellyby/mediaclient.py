@@ -150,6 +150,61 @@ class MediaClient:
         return self._get_items(
             f"/Users/{self.user_id}/Items/Resume?Limit=20&Fields=SeriesId")
 
+    def latest_in(self, parent_id, limit=16):
+        """Most recently added items inside one library (view).
+
+        /Users/{uid}/Items/Latest returns a bare JSON array (not the usual
+        {"Items": [...]} envelope), so normalise it directly here.
+        """
+        res = self._req(
+            f"/Users/{self.user_id}/Items/Latest?ParentId={parent_id}"
+            f"&Limit={limit}&Fields=SeriesId&GroupItems=true")
+        if isinstance(res, list):
+            return [_norm_item(i) for i in res
+                    if isinstance(i, dict) and i.get("Id")]
+        return []
+
+    def next_up(self, limit=16):
+        """Next episode to watch for shows already in progress."""
+        return self._get_items(
+            f"/Shows/NextUp?UserId={self.user_id}&Limit={limit}"
+            f"&Fields=SeriesId")
+
+    def home_sections(self):
+        """Native-style home screen: one titled section per content area.
+
+        Order mirrors Jellyfin/Emby's own home: Continue Watching, Next Up,
+        then 'Latest <Library>' for each library, and finally a Libraries row
+        so the full library grids are still one click away. Each section is
+        {"title": str, "items": [...]}; empty sections are dropped by the
+        caller. Failures in any one query degrade to an empty list so a single
+        slow/unsupported endpoint never blanks the whole screen.
+        """
+        def safe(fn):
+            try:
+                return fn()
+            except MediaError:
+                return []
+
+        libs = safe(self.libraries)
+        sections = []
+        resume = [it for it in safe(self.resume)
+                  if not it["isFolder"] and it["resume"] > 0]
+        if resume:
+            sections.append({"title": "Continue Watching", "items": resume})
+        nxt = safe(self.next_up)
+        if nxt:
+            sections.append({"title": "Next Up", "items": nxt})
+        # 'Latest in <Library>' for the libraries that hold playable media.
+        for lib in libs:
+            items = safe(lambda lib=lib: self.latest_in(lib["id"]))
+            if items:
+                sections.append({"title": "Latest in " + lib["name"],
+                                 "items": items})
+        if libs:
+            sections.append({"title": "Libraries", "items": libs})
+        return sections
+
     def item(self, item_id):
         res = self._req(f"/Users/{self.user_id}/Items/{item_id}")
         return _norm_item(res)
