@@ -29,6 +29,23 @@ if [ "$(cat /etc/jellyby/board 2>/dev/null || true)" = "zero3" ]; then
   EXTRA_FLAGS=(--renderer-process-limit=2 --disable-features=BackForwardCache)
 fi
 
+# Load bundled unpacked extensions (e.g. the YouTube "no Shorts" filter). Each
+# subdirectory of /opt/jellyby/extensions that holds a manifest.json is loaded.
+# Keep this optional: a missing/empty dir must never stop the kiosk booting.
+EXT_DIR=/opt/jellyby/extensions
+if [ -d "$EXT_DIR" ]; then
+  exts=""
+  for d in "$EXT_DIR"/*/; do
+    [ -f "$d/manifest.json" ] || continue
+    d="${d%/}"
+    exts="${exts:+$exts,}$d"
+  done
+  if [ -n "$exts" ]; then
+    # --disable-extensions-except pins loading to exactly our unpacked set.
+    EXTRA_FLAGS+=(--load-extension="$exts" --disable-extensions-except="$exts")
+  fi
+fi
+
 exec "$BIN" \
   "${EXTRA_FLAGS[@]}" \
   --kiosk \

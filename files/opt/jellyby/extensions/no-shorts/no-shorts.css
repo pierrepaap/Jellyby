@@ -1,0 +1,42 @@
+/* Jellyby: hide YouTube Shorts across the desktop and TV (leanback) UIs.
+ *
+ * CSS does the bulk of the hiding at document_start so Shorts never flash in;
+ * no-shorts.js handles the dynamic cases CSS can't target (attribute/title
+ * matching and the /shorts/ URL redirect). Selectors are intentionally broad
+ * and forgiving: if YouTube renames something, we lose that one rule, never
+ * the whole page.
+ */
+
+/* --- Desktop: the big "Shorts" shelves on home / subscriptions / search --- */
+ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
+ytd-rich-shelf-renderer[is-shorts],
+ytd-reel-shelf-renderer,
+ytd-reel-video-renderer,
+grid-shelf-view-model:has(a[href^="/shorts"]) {
+  display: none !important;
+}
+
+/* --- Desktop: left sidebar + mini-guide "Shorts" entry --- */
+ytd-guide-entry-renderer:has(a[title="Shorts"]),
+ytd-mini-guide-entry-renderer[aria-label="Shorts"],
+a#endpoint[title="Shorts"],
+ytd-guide-entry-renderer:has(a[href="/shorts"]) {
+  display: none !important;
+}
+
+/* --- Desktop: individual Shorts tiles that slip into grids / search --- */
+ytd-video-renderer:has(a[href^="/shorts"]),
+ytd-grid-video-renderer:has(a[href^="/shorts"]),
+ytd-compact-video-renderer:has(a[href^="/shorts"]),
+ytd-rich-item-renderer:has(a[href^="/shorts"]) {
+  display: none !important;
+}
+
+/* --- TV / leanback (youtube.com/tv): Shorts shelves + the Shorts guide item.
+ * The TV UI uses ytLockup / tile renderers; hide any shelf or tile whose
+ * link points at a /shorts route. These are best-effort for the TV surface. */
+[idomkey*="shorts" i],
+[aria-label*="shorts" i]:not([aria-label*="short film" i]),
+a[href*="/shorts/"] {
+  display: none !important;
+}

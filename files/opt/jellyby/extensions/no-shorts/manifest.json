@@ -1,0 +1,17 @@
+{
+  "name": "Jellyby YouTube No Shorts",
+  "description": "Hides YouTube Shorts and redirects /shorts/ URLs to the normal watch page. Loaded unpacked by the Jellyby kiosk.",
+  "version": "1.0.0",
+  "manifest_version": 3,
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
+      "js": ["no-shorts.js"],
+      "css": ["no-shorts.css"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
