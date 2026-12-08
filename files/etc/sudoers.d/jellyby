@@ -1,5 +1,12 @@
 # Allow the kiosk user to reboot / power off / restart readsb from the launcher UI.
 media ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart readsb
 # Network settings from the launcher UI: only these specific nmcli subcommands,
-# as used by /opt/jellyby/netapply.sh. No blanket root.
+# as used by /opt/jellyby/netapply.sh on pi4. No blanket root.
 media ALL=(root) NOPASSWD: /usr/bin/nmcli connection add *, /usr/bin/nmcli connection modify *, /usr/bin/nmcli connection up *, /usr/bin/nmcli connection show *, /usr/bin/nmcli device reapply *
+# On zero3 (netplan backend, no NetworkManager) netapply.sh instead writes a
+# validated /etc/netplan/99-jellyby-*.yaml and runs netplan generate/apply.
+# The whole script is allowed because it strictly re-validates its arguments
+# in-script (iface must exist in /sys/class/net, IPv4/CIDR + in-subnet gateway
+# + <=3 DNS, see the python3 block in netapply.sh) and validates the result
+# with `netplan generate` before `netplan apply`.
+media ALL=(root) NOPASSWD: /opt/jellyby/netapply.sh *

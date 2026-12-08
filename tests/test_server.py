@@ -9,6 +9,7 @@ a stub that records how it was called. No Pi, mpv or network needed:
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKEN, UID = "tok123", "u1"
@@ -223,22 +225,22 @@ class LauncherTest(unittest.TestCase):
 
     def test_network_validation(self):
         v = self.server_mod.validate_network
-        iface = sorted(os.listdir("/sys/class/net"))[0]
-        self.assertEqual(v({"interface": iface, "mode": "dhcp", "confirm": True}), [iface, "dhcp"])
-        ok = v({"interface": iface, "mode": "static", "confirm": True,
-                "address": "192.168.1.50/24", "gateway": "192.168.1.1", "dns": ["1.1.1.1"]})
-        self.assertEqual(ok, [iface, "static", "192.168.1.50/24", "192.168.1.1", "1.1.1.1"])
-        for bad in ({"interface": iface, "mode": "dhcp"},  # no confirm
-                    {"interface": "eth0; rm -rf /", "mode": "dhcp", "confirm": True},
-                    {"interface": iface, "mode": "static", "confirm": True,
-                     "address": "192.168.1.50/24", "gateway": "10.0.0.1", "dns": []},
-                    {"interface": iface, "mode": "static", "confirm": True,
-                     "address": "192.168.1.0/24", "gateway": "192.168.1.1", "dns": []},
-                    {"interface": iface, "mode": "static", "confirm": True,
-                     "address": "192.168.1.50", "gateway": "192.168.1.1", "dns": []}):
-            with self.assertRaises(ValueError):
-                v(bad)
-
+        with mock.patch.object(self.server_mod, "SYS_CLASS_NET", "/sys/class/net"):
+            iface = sorted(os.listdir("/sys/class/net"))[0]
+            self.assertEqual(v({"interface": iface, "mode": "dhcp", "confirm": True}), [iface, "dhcp"])
+            ok = v({"interface": iface, "mode": "static", "confirm": True,
+                    "address": "192.168.1.50/24", "gateway": "192.168.1.1", "dns": ["1.1.1.1"]})
+            self.assertEqual(ok, [iface, "static", "192.168.1.50/24", "192.168.1.1", "1.1.1.1"])
+            for bad in ({"interface": iface, "mode": "dhcp"},  # no confirm
+                        {"interface": "eth0; rm -rf /", "mode": "dhcp", "confirm": True},
+                        {"interface": iface, "mode": "static", "confirm": True,
+                         "address": "192.168.1.50/24", "gateway": "10.0.0.1", "dns": []},
+                        {"interface": iface, "mode": "static", "confirm": True,
+                         "address": "192.168.1.0/24", "gateway": "192.168.1.1", "dns": []},
+                        {"interface": iface, "mode": "static", "confirm": True,
+                         "address": "192.168.1.50", "gateway": "192.168.1.1", "dns": []}):
+                with self.assertRaises(ValueError):
+                    v(bad)
 
     # --- credentials (/api/players) ----------------------------------------
 
@@ -272,6 +274,240 @@ class LauncherTest(unittest.TestCase):
         code, _ = self.call("/api/players",
                             {"name": "Nope", "username": "x", "password": "y"})
         self.assertEqual(code, 404)
+
+
+class Zero3NetworkStateTest(unittest.TestCase):
+    """zero3 backend: network_state() must parse `ip -j` JSON + drop-in into the
+    same shape as the nmcli path, without ever calling nmcli."""
+
+    IP_ADDR = json.dumps([
+        {"ifindex": 1, "ifname": "lo", "operstate": "UNKNOWN",
+         "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]},
+        {"ifindex": 2, "ifname": "end1", "operstate": "UP",
+         "addr_info": [{"family": "inet", "local": "192.168.1.50", "prefixlen": 24}]},
+        {"ifindex": 3, "ifname": "wlan0", "operstate": "DOWN", "addr_info": []},
+    ])
+    IP_ROUTE = json.dumps([
+        {"dst": "default", "gateway": "192.168.1.1", "dev": "end1"},
+    ])
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="jellyby-zero3-")
+        self.sysnet = os.path.join(self.tmp, "sysnet")
+        os.makedirs(os.path.join(self.sysnet, "end1"))
+        with open(os.path.join(self.sysnet, "end1", "type"), "w") as f:
+            f.write("1\n")
+        os.makedirs(os.path.join(self.sysnet, "wlan0"))
+        with open(os.path.join(self.sysnet, "wlan0", "type"), "w") as f:
+            f.write("1\n")
+        self.netplan = os.path.join(self.tmp, "netplan")
+        os.makedirs(self.netplan)
+        self.resolv = os.path.join(self.tmp, "resolv.conf")
+        with open(self.resolv, "w") as f:
+            f.write("# stub\nnameserver 192.168.1.1\nnameserver 1.1.1.1\n")
+        sys.path.insert(0, os.path.join(REPO, "files/opt/jellyby"))
+        import server
+        self.server_mod = server
+        self.env = {
+            "JELLYBY_SYS_CLASS_NET": self.sysnet,
+            "JELLYBY_NETPLAN_DIR": self.netplan,
+            "JELLYBY_RESOLV_CONF": self.resolv,
+        }
+
+    def run_state(self, dropin=None):
+        if dropin is not None:
+            with open(os.path.join(self.netplan, "99-jellyby-end1.yaml"), "w") as f:
+                f.write(dropin)
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            r = subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:3] == ["ip", "-j", "addr"]:
+                r.stdout = self.IP_ADDR
+            elif cmd[:3] == ["ip", "-j", "route"]:
+                r.stdout = self.IP_ROUTE
+            return r
+
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.object(self.server_mod, "SYS_CLASS_NET", self.sysnet), \
+                mock.patch.object(self.server_mod, "NETPLAN_DROPIN",
+                                  os.path.join(self.netplan, "99-jellyby-{iface}.yaml")), \
+                mock.patch.object(self.server_mod, "RESOLV_CONF", self.resolv), \
+                mock.patch.object(self.server_mod.subprocess, "run", side_effect=fake_run):
+            out = self.server_mod.network_state_zero3()
+        for c in calls:
+            self.assertNotIn("nmcli", c[0], "zero3 path must not call nmcli")
+        return out
+
+    def test_parses_ip_json_into_nmcli_shape(self):
+        out = self.run_state()
+        ifaces = {i["name"]: i for i in out["interfaces"]}
+        self.assertEqual(set(ifaces), {"end1", "wlan0"}, "lo must be skipped")
+        end1 = ifaces["end1"]
+        self.assertEqual(end1["type"], "ethernet")
+        self.assertEqual(end1["state"], "UP")
+        self.assertEqual(end1["address"], "192.168.1.50/24")
+        self.assertEqual(end1["gateway"], "192.168.1.1")
+        self.assertEqual(end1["dns"], ["192.168.1.1", "1.1.1.1"])
+        # no drop-in -> dhcp ("auto"), no connection file
+        self.assertEqual(end1["method"], "auto")
+        self.assertEqual(end1["connection"], "")
+        # keys match the nmcli branch exactly
+        self.assertEqual(set(end1.keys()),
+                         {"name", "type", "state", "connection", "method",
+                          "address", "gateway", "dns"})
+        self.assertEqual(ifaces["wlan0"]["address"], "")
+        self.assertEqual(ifaces["wlan0"]["state"], "DOWN")
+
+    def test_dropin_sets_method_and_connection(self):
+        static = "network:\n  version: 2\n  ethernets:\n    end1:\n      dhcp4: false\n"
+        out = self.run_state(dropin=static)
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        self.assertEqual(end1["method"], "manual")
+        self.assertEqual(end1["connection"], "99-jellyby-end1.yaml")
+        dhcp = "network:\n  version: 2\n  ethernets:\n    end1:\n      dhcp4: true\n"
+        out = self.run_state(dropin=dhcp)
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        self.assertEqual(end1["method"], "auto")
+        self.assertEqual(end1["connection"], "99-jellyby-end1.yaml")
+
+    def test_network_state_dispatches_on_board_marker(self):
+        with tempfile.NamedTemporaryFile("w", suffix="-board", delete=False) as bf:
+            bf.write("zero3\n")
+            board_file = bf.name
+        try:
+            with mock.patch.object(self.server_mod, "BOARD_PATH", board_file), \
+                    mock.patch.object(self.server_mod, "network_state_zero3",
+                                      return_value={"interfaces": []}) as z, \
+                    mock.patch.object(self.server_mod.subprocess, "run") as run:
+                self.server_mod.network_state()
+                z.assert_called_once()
+                run.assert_not_called()  # must not touch nmcli on zero3
+            with open(board_file, "w") as f:
+                f.write("pi4\n")
+            with mock.patch.object(self.server_mod, "BOARD_PATH", board_file), \
+                    mock.patch.object(self.server_mod, "network_state_zero3") as z:
+                self.server_mod.network_state()  # falls through to nmcli path
+                z.assert_not_called()
+        finally:
+            os.unlink(board_file)
+
+
+class NetapplyZero3Test(unittest.TestCase):
+    """netapply.sh zero3 branch: bad args must exit non-zero BEFORE writing any
+    file (fake board file + fake sysfs/netplan dirs; never touches the real
+    /etc/netplan, never runs netplan apply)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="jellyby-netapply-")
+        self.board = os.path.join(self.tmp, "board")
+        with open(self.board, "w") as f:
+            f.write("zero3\n")
+        self.sysnet = os.path.join(self.tmp, "sysnet")
+        os.makedirs(os.path.join(self.sysnet, "end1"))
+        self.netplan_dir = os.path.join(self.tmp, "netplan")
+        os.makedirs(self.netplan_dir)
+        # fake netplan that only "generates" (records the call); apply is
+        # never reached unless generate is called first — we assert ordering.
+        self.fakebin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.fakebin)
+        self.calls = os.path.join(self.tmp, "calls")
+        with open(os.path.join(self.fakebin, "netplan"), "w") as f:
+            f.write("#!/bin/sh\necho \"$1\" >> %s\n" % self.calls)
+        os.chmod(os.path.join(self.fakebin, "netplan"), 0o755)
+        self.script = os.path.join(REPO, "files/opt/jellyby/netapply.sh")
+        self.env = dict(os.environ)
+        self.env.update({
+            "JELLYBY_BOARD_FILE": self.board,
+            "JELLYBY_SYS_CLASS_NET": self.sysnet,
+            "JELLYBY_NETPLAN_DIR": self.netplan_dir,
+            "JELLYBY_NETPLAN_BIN": os.path.join(self.fakebin, "netplan"),
+            # tests run unprivileged: no sudo wrapper (script uses SUDO="" only
+            # for root, so override it explicitly here)
+            "JELLYBY_SUDO": "",
+            "PATH": self.fakebin + ":" + self.env["PATH"],
+        })
+
+    def run_script(self, *args):
+        return subprocess.run(["sh", self.script] + list(args),
+                              capture_output=True, text=True, env=self.env, timeout=30)
+
+    def test_bad_args_exit_nonzero_and_write_nothing(self):
+        bad = [
+            ("end1; rm -rf /", "dhcp"),                      # iface charset
+            ("end1", "bogus"),                               # bad mode
+            ("end1", "static", "192.168.1.50/24"),           # missing gw
+            ("end1", "static", "192.168.1.50/24", "10.0.0.1"),          # gw outside subnet
+            ("end1", "static", "192.168.1.0/24", "192.168.1.1"),        # network addr
+            ("end1", "static", "192.168.1.255/24", "192.168.1.1"),      # broadcast
+            ("end1", "static", "192.168.1.50/33", "192.168.1.1"),       # bad prefix
+            ("end1", "static", "192.168.1.50", "192.168.1.1"),          # no CIDR
+            ("end1", "static", "2001:db8::1/64", "2001:db8::1"),        # not IPv4
+            ("end1", "static", "192.168.1.50/24", "192.168.1.1",
+             "1.1.1.1,8.8.8.8,9.9.9.9,1.0.0.1"),            # >3 dns
+            ("end1", "static", "192.168.1.50/24", "192.168.1.1", "bogus"),  # bad dns
+            ("nope0", "dhcp"),                               # iface not in sysfs
+            ("end1", "dhcp", "extra"),                       # dhcp takes no args
+        ]
+        for args in bad:
+            r = self.run_script(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertEqual(os.listdir(self.netplan_dir), [],
+                             "no file may be written for bad args %r" % (args,))
+        self.assertFalse(os.path.exists(self.calls), "netplan must not run for bad args")
+
+    def test_dhcp_writes_valid_dropin_and_calls_generate_before_apply(self):
+        r = self.run_script("end1", "dhcp")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("applied dhcp on end1 (netplan)", r.stdout)
+        dropin = os.path.join(self.netplan_dir, "99-jellyby-end1.yaml")
+        self.assertTrue(os.path.isfile(dropin))
+        with open(dropin) as f:
+            body = f.read()
+        self.assertIn("version: 2", body)
+        self.assertIn("end1:", body)
+        self.assertIn("dhcp4: true", body)
+        mode = stat.S_IMODE(os.stat(dropin).st_mode)
+        self.assertEqual(mode & 0o777, 0o644)
+        with open(self.calls) as f:
+            order = f.read().split()
+        self.assertEqual(order, ["generate", "apply"], "generate must run before apply")
+
+    def test_static_writes_full_netplan_yaml_and_backs_up_existing(self):
+        dropin = os.path.join(self.netplan_dir, "99-jellyby-end1.yaml")
+        with open(dropin, "w") as f:
+            f.write("network:\n  version: 2\n  ethernets:\n    end1:\n      dhcp4: true\n")
+        r = self.run_script("end1", "static", "192.168.1.50/24", "192.168.1.1",
+                            "1.1.1.1, 8.8.8.8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(dropin) as f:
+            body = f.read()
+        self.assertIn("dhcp4: false", body)
+        self.assertIn("- 192.168.1.50/24", body)
+        self.assertIn("to: default", body)
+        self.assertIn("via: 192.168.1.1", body)
+        self.assertIn("- 1.1.1.1", body)
+        self.assertIn("- 8.8.8.8", body)
+        # dns values were normalized (whitespace stripped) before writing:
+        # each entry appears exactly once, as a clean list item
+        self.assertEqual(body.count("8.8.8.8"), 1)
+        self.assertRegex(body, r"(?m)^\s+- 8\.8\.8\.8$")
+        # previous drop-in backed up
+        baks = [n for n in os.listdir(self.netplan_dir) if n.startswith("99-jellyby-end1.yaml.bak.")]
+        self.assertEqual(len(baks), 1)
+        with open(self.calls) as f:
+            self.assertEqual(f.read().split(), ["generate", "apply"])
+
+    def test_pi4_board_keeps_nmcli_path(self):
+        with open(self.board, "w") as f:
+            f.write("pi4\n")
+        # nmcli is absent on this host -> the nmcli branch must be taken and fail
+        # on nmcli, proving the zero3 branch was NOT used (no netplan file).
+        r = self.run_script("end1", "dhcp")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.listdir(self.netplan_dir), [])
+        self.assertFalse(os.path.exists(self.calls))
 
 
 if __name__ == "__main__":

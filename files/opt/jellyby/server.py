@@ -10,8 +10,9 @@ Serves the kiosk UI from /opt/jellyby/www and a small API on 127.0.0.1:8901:
   POST /api/launch       -> {"name": ...} launch an app (mpv tile -> native MPV on
                             DISPLAY :0 via play.sh; browser tile or mpv fallback
                             -> caller opens the browser tab)
-  GET  /api/network      -> current NetworkManager state
-  POST /api/network      -> apply dhcp|static config via netapply.sh (sudo nmcli)
+  GET  /api/network      -> current network state (nmcli on pi4, ip/netplan on zero3)
+  POST /api/network      -> apply dhcp|static config via netapply.sh
+                            (sudo nmcli on pi4, sudo netplan on zero3)
   GET  /api/media/libraries?app=<name>   -> media libraries of a jellyfin/emby app
   GET  /api/media/items?app=<name>&parent=<id>[&type=..&series=..]
                                           -> children (folders, seasons, episodes)
@@ -46,9 +47,27 @@ CONFIG_PATH = os.environ.get("JELLYBY_CONFIG", "/etc/jellyby/apps.json")
 PLAYERS_PATH = os.environ.get("JELLYBY_PLAYERS", "/etc/jellyby/players.json")
 PLAY_SH = os.environ.get("JELLYBY_PLAY_SH", "/opt/jellyby/play.sh")
 NETAPPLY_SH = "/opt/jellyby/netapply.sh"
+# Board marker written by setup.sh (pi4|zero3) — the same file kiosk.sh and
+# netapply.sh read. Decides the network backend: pi4 = NetworkManager/nmcli,
+# zero3 = netplan/systemd-networkd.
+BOARD_PATH = os.environ.get("JELLYBY_BOARD_FILE", "/etc/jellyby/board")
 # Build/release stamp written by setup.sh (release tag in CI, else the short
 # commit or "dev"). Read lazily so an unstamped dev checkout just shows "dev".
 VERSION_PATH = os.environ.get("JELLYBY_VERSION_FILE", "/etc/jellyby/version")
+
+# netplan drop-in written by netapply.sh on zero3 (checked for "method").
+NETPLAN_DROPIN = os.environ.get("JELLYBY_NETPLAN_DIR", "/etc/netplan") + "/99-jellyby-{iface}.yaml"
+# zero3 state sources (env-overridable for tests; /etc/netplan on the board)
+SYS_CLASS_NET = os.environ.get("JELLYBY_SYS_CLASS_NET", "/sys/class/net")
+RESOLV_CONF = os.environ.get("JELLYBY_RESOLV_CONF", "/etc/resolv.conf")
+
+
+def read_board():
+    try:
+        with open(BOARD_PATH, "r") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
 
 
 def read_version():
@@ -216,8 +235,78 @@ def service_status():
     return status
 
 
+def network_state_zero3():
+    """Read-only network state on zero3 (netplan/systemd-networkd, no
+    NetworkManager). Builds the same JSON shape as the nmcli path:
+    {"interfaces": [{name,type,state,connection,method,address,gateway,dns[]}]}
+    from `ip -j` output, /sys/class/net, the netplan drop-in and resolv.conf.
+    """
+    out = {"interfaces": []}
+    try:
+        r = subprocess.run(["ip", "-j", "addr", "show"],
+                           capture_output=True, text=True, timeout=10)
+        links = json.loads(r.stdout or "[]")
+    except Exception as e:
+        out["error"] = str(e)
+        return out
+    gw_r = subprocess.run(["ip", "-j", "route", "show", "default"],
+                          capture_output=True, text=True, timeout=10)
+    gateway = ""
+    try:
+        for route in json.loads(gw_r.stdout or "[]"):
+            via = route.get("gateway")
+            if via:
+                gateway = via
+                break
+    except Exception:
+        pass
+    dns = []
+    try:
+        with open(RESOLV_CONF, "r") as f:
+            dns = [l.split()[1] for l in f
+                   if l.startswith("nameserver ") and len(l.split()) > 1]
+    except OSError:
+        pass
+    for link in links:
+        name = link.get("ifname", "")
+        if not name or name == "lo":
+            continue
+        iface = {"name": name, "type": "ethernet", "state": link.get("operstate", ""),
+                 "connection": "", "method": "", "address": "", "gateway": "",
+                 "dns": []}
+        try:
+            with open(os.path.join(SYS_CLASS_NET, name, "type")) as f:
+                # 1 = ethernet (ARPHRD_ETHER); anything else -> "other"
+                iface["type"] = "ethernet" if f.read().strip() == "1" else "other"
+        except OSError:
+            pass
+        for a in link.get("addr_info", []):
+            if a.get("family") == "inet" and a.get("local"):
+                iface["address"] = f"{a['local']}/{a.get('prefixlen', '')}"
+                break
+        iface["gateway"] = gateway
+        iface["dns"] = dns
+        dropin = NETPLAN_DROPIN.format(iface=name)
+        if os.path.exists(dropin):
+            iface["connection"] = os.path.basename(dropin)
+            try:
+                with open(dropin, "r") as f:
+                    body = f.read()
+                iface["method"] = "auto" if "dhcp4: true" in body else "manual"
+            except OSError:
+                iface["method"] = "manual"
+        else:
+            iface["method"] = "auto"
+        out["interfaces"].append(iface)
+    return out
+
+
 def network_state():
-    """Read-only NetworkManager state (nmcli needs no root for this)."""
+    """Read-only network state. Backend chosen from /etc/jellyby/board:
+    zero3 -> netplan/systemd-networkd (no nmcli on that board), else
+    NetworkManager (nmcli needs no root for this)."""
+    if read_board() == "zero3":
+        return network_state_zero3()
     out = {"interfaces": []}
     try:
         r = subprocess.run(
@@ -268,7 +357,7 @@ def validate_network(payload):
     mode = str(payload.get("mode", "")).strip()
     if not IFACE_RE.match(iface):
         raise ValueError("invalid interface name")
-    if not os.path.isdir(f"/sys/class/net/{iface}"):
+    if not os.path.isdir(os.path.join(SYS_CLASS_NET, iface)):
         raise ValueError(f"interface {iface!r} does not exist")
     if mode not in ("dhcp", "static"):
         raise ValueError("mode must be dhcp or static")
