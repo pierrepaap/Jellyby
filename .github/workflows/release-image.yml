@@ -102,9 +102,42 @@ jobs:
           echo "pi:$(openssl passwd -6 jellyby)" | sudo tee /mnt/jb-boot/userconf.txt
           # config.txt itself (KMS/gpu_mem/splash) is written by setup.sh via the bind mount below
 
+      - name: Fetch jellyby-mpv HW-decode deb into the rootfs (zero3)
+        if: matrix.board == 'zero3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Explicit override wins (repo variable ZERO3_MPV_DEBS: space-separated
+          # URLs/paths). Otherwise grab the latest jellyby-mpv release asset built
+          # by build-mpv-rockchip.yml. Either way the deb is dropped into the
+          # rootfs and setup.sh installs it via the JELLYBY_MPV_DEBS path.
+          ZERO3_MPV_DEBS: ${{ vars.ZERO3_MPV_DEBS }}
+        run: |
+          set -eu
+          if [ -n "${ZERO3_MPV_DEBS:-}" ]; then
+            echo "ZERO3_MPV_DEBS override set; setup.sh will fetch: $ZERO3_MPV_DEBS"
+            echo "MPV_DEBS_IN_CHROOT=$ZERO3_MPV_DEBS" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "Downloading latest jellyby-mpv release asset..."
+          mkdir -p mpvdeb
+          if gh release download --repo "$GITHUB_REPOSITORY" \
+               --pattern 'jellyby-mpv_*_arm64.deb' --dir mpvdeb 2>/dev/null; then
+            deb=$(find mpvdeb -name '*.deb' | head -1)
+            if [ -n "$deb" ]; then
+              sudo cp "$deb" /mnt/jb-root/root/jellyby-mpv.deb
+              echo "Staged $(basename "$deb") into rootfs at /root/jellyby-mpv.deb"
+              echo "MPV_DEBS_IN_CHROOT=/root/jellyby-mpv.deb" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+          echo "WARNING: no jellyby-mpv release asset found; the zero3 image will"
+          echo "         ship stock mpv (software decode). Publish a jellyby-mpv"
+          echo "         release (tag mpv-v*) first, or set repo var ZERO3_MPV_DEBS."
+          echo "MPV_DEBS_IN_CHROOT=" >> "$GITHUB_ENV"
+
       - name: Run setup.sh in chroot (ARM64 under qemu-user-static)
         env:
-          MPV_DEBS: ${{ matrix.board == 'zero3' && vars.ZERO3_MPV_DEBS || '' }}
+          MPV_DEBS: ${{ matrix.board == 'zero3' && env.MPV_DEBS_IN_CHROOT || '' }}
           # Stamp the image with its release tag (published release) or the short
           # commit for a manual test build, so the device reports its build.
           JELLYBY_VERSION: ${{ github.event.release.tag_name || format('dev-{0}', github.sha) }}
@@ -151,6 +184,8 @@ jobs:
       - name: Clean up chroot and unmount image
         run: |
           sudo rm -rf /mnt/jb-root/root/Jellyby /mnt/jb-root/usr/bin/qemu-aarch64-static
+          # Remove the staged jellyby-mpv deb (already installed by setup.sh)
+          sudo rm -f /mnt/jb-root/root/jellyby-mpv.deb
           sudo rm -f /mnt/jb-root/etc/resolv.conf
           if sudo test -e /mnt/jb-root/etc/resolv.conf.jellyby-orig || sudo test -L /mnt/jb-root/etc/resolv.conf.jellyby-orig; then
             sudo mv /mnt/jb-root/etc/resolv.conf.jellyby-orig /mnt/jb-root/etc/resolv.conf

@@ -96,6 +96,12 @@ if [[ "$BOARD" == "zero3" ]]; then
       fi
     done
     apt-get install -y "${debs[@]}"
+    # The self-contained HW-decode build is package 'jellyby-mpv' (installs
+    # under /opt/jellyby-mpv, exposes /usr/bin/jellyby-mpv; play.sh prefers it
+    # on zero3). Hold it so an apt upgrade can't replace the HW-decode binary.
+    if [[ "$(dpkg-query -W -f='${Status}' jellyby-mpv 2>/dev/null || true)" == "install ok installed" ]]; then
+      apt-mark hold jellyby-mpv
+    fi
   else
     echo "WARNING: JELLYBY_MPV_DEBS not set — Debian mpv has no Rockchip MPP hwdec;" >&2
     echo "         video will decode in software until an MPP-enabled mpv is installed." >&2

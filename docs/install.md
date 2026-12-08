@@ -98,7 +98,8 @@ as `rootfs.tar.xz` — rename it).
 > detection, service health and device permissions are confirmed (see
 > [First checks](#first-checks-on-the-zero-3)). Still unconfirmed on hardware:
 > CEC remote key mapping end-to-end, and `rkmpp` **hardware** video decode
-> (stock mpv lacks it — needs the MPP debs).
+> end-to-end (stock mpv lacks it; the supported fix is the `jellyby-mpv`
+> package — see the video-decoding note below).
 
 You need: the board, a microSD card (16 GB+), a **micro-HDMI** cable to the
 display, Ethernet (the 3E has no Wi-Fi), and a USB-C power supply.
@@ -141,8 +142,8 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
    kernel packages so an upgrade can't drop the vendor kernel.
 4. After the reboot the launcher appears on HDMI. Continue with the checks.
 
-> **Video decoding — software-only until you install MPP-enabled mpv.** Without
-> extra steps, Jellyby uses Debian's stock mpv, which **cannot** use the RK3566
+> **Video decoding — install the `jellyby-mpv` package for hardware decode.**
+> Without it, Jellyby uses Debian's stock mpv, which **cannot** use the RK3566
 > hardware decoder: `rkmpp` is absent from `mpv --hwdec=help`, so
 > `board-zero3.conf`'s `hwdec=rkmpp,…` silently falls back to **software**
 > decode (fine for 1080p H.264, too slow for 4K/HEVC). Verified on ZERO 3E
@@ -150,26 +151,66 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 > (FFmpeg 7.1.2) with **no MPP linkage** — the comma-list `hwdec` syntax itself
 > is fine (0.40 ≥ 0.36), but there is nothing for `rkmpp` to bind to.
 >
-> To get hardware decode you need .deb packages of an mpv built against
-> [ffmpeg-rockchip](https://github.com/nyanmisaka/ffmpeg-rockchip); re-run the
-> installer with them — it is safe to re-run:
+> The supported fix is **`jellyby-mpv`**: a self-contained Debian package that
+> bundles mpv 0.40.0 built against
+> [ffmpeg-rockchip](https://github.com/nyanmisaka/ffmpeg-rockchip) (7.1, with
+> Rockchip MPP + RGA) under `/opt/jellyby-mpv`. It **does not replace** the
+> system mpv or system libav* — it installs alongside them with a private,
+> rpath-linked prefix, so Debian security updates for the system libraries are
+> unaffected. It exposes `/usr/bin/jellyby-mpv`, and Jellyby's `play.sh` uses
+> that binary automatically on the ZERO 3 when it is installed. The package is
+> built reproducibly in CI (`.github/workflows/build-mpv-rockchip.yml`).
+>
+> **Prebuilt image (D1):** once a release ships a `jellyby-mpv` asset, the
+> `jellyby-zero3.img.xz` image already has it installed and held — hardware
+> decode works out of the box, nothing to do.
+>
+> **On a running board (no reimage):** install it with the bundled script. It
+> downloads the latest `jellyby-mpv` release asset (or takes a local `.deb`
+> path), installs it, holds it, and verifies `rkmpp`:
 >
 > ```bash
 > cd ~/Jellyby
-> sudo JELLYBY_MPV_DEBS="/home/me/debs/mpv_*.deb /home/me/debs/libmpv2_*.deb" ./setup.sh
+> sudo scripts/install-mpv-rockchip.sh                 # latest release asset
+> # or: sudo scripts/install-mpv-rockchip.sh ./jellyby-mpv_*_arm64.deb
 > ```
+>
+> (`setup.sh` re-runs also work via `JELLYBY_MPV_DEBS="<path-or-url> ..."`, and
+> will `apt-mark hold jellyby-mpv` for you.)
 >
 > Then confirm the decoder is actually present and used:
 >
 > ```bash
-> mpv --hwdec=help | grep rkmpp                       # should now list rkmpp
-> mpv --hwdec=rkmpp --msg-level=vd=v <file>           # "Using hardware decoding (rkmpp)"
+> jellyby-mpv --hwdec=help | grep rkmpp                # should list rkmpp
+> jellyby-mpv --hwdec=rkmpp --msg-level=vd=v <file>    # "Using hardware decoding (rkmpp)"
 > ```
 >
 > Until both of those succeed, HW decode is **not** confirmed working — the
-> stock mpv lacks `rkmpp` entirely.
+> stock mpv lacks `rkmpp` entirely. **Keep the default `cma=256M`** on the
+> ZERO 3E — do **not** raise it to 512M on a 1 GB board (see the CMA note
+> below). Rollback is clean:
+> `sudo apt-mark unhold jellyby-mpv && sudo apt remove jellyby-mpv` (the system
+> mpv keeps working).
+
+**Memory / CMA notes (ZERO 3E, 1 GB).** Keep the default `cma=256M` in
+`/boot/armbianEnv.txt`. Measured on real ZERO 3E (1 GB) hardware (2026-12-08): a
+1080p H.264/HEVC rkmpp decode uses only ~20 MB of CMA, and the full 1080p
+playback path (HDMI framebuffer + Chromium GPU surfaces + decode reference
+frames) stays under ~100 MB — leaving >150 MB of CMA headroom at 256M, with no
+allocation failures observed. **Do not set `cma=512M` on a 1 GB board:** CMA is
+reserved (not shared) memory, so 512M leaves only ~450 MB of normal RAM for the
+OS + Chromium kiosk + mpv — below the measured idle working set (~410 MB used
+with the kiosk up) — causing SD-card swap thrash and likely OOM, while
+over-reserving memory the decoder never uses. **4K:** the RK3566 can
+hardware-decode 4K (verified), but with 1 GB RAM the ZERO 3E should be treated
+as a **1080p-grade player** — 4K is not recommended here because total RAM (not
+CMA) is the limiter: a 4K decode plus a 4K framebuffer and Chromium's heavier 4K
+surfaces crowd the limited free RAM. Use a higher-RAM board (e.g. a 2–4 GB
+RK3566/RK3588 device) for 4K; there a modest `cma` bump to ~320–384M is the
+step, and only if CMA allocation failures actually appear.
 >
-> See [Settings reference](configuration.md#settings-reference) for what this variable takes.
+> See [Settings reference](configuration.md#settings-reference) for
+> `JELLYBY_MPV_DEBS` and `ZERO3_MPV_DEBS`.
 
 > **HDMI audio.** Verified on ZERO 3E hardware (2026-12-08): the HDMI audio
 > card exists (`aplay -l` shows `card 0: rockchiphdmi0 [rockchip-hdmi0]`,
@@ -191,7 +232,8 @@ ls /dev/cec0 /dev/mpp_service /dev/rga /dev/dma_heap   # CEC + decoder device no
 cec-ctl -d /dev/cec0 --show-topology                   # TV and other HDMI devices visible?
 journalctl -u cec-kbd -b                               # adapter opened, address claimed, keys
 aplay -l                                               # HDMI audio card name
-mpv --hwdec=rkmpp --msg-level=vd=v <video-file>        # look for "Using hardware decoding (rkmpp)"
+# HW decode: with jellyby-mpv installed, use it; stock mpv has no rkmpp
+jellyby-mpv --hwdec=rkmpp --msg-level=vd=v <video-file> # "Using hardware decoding (rkmpp)"
 ```
 
 **Wired interface name.** Verified on ZERO 3E hardware (2026-12-08): with the

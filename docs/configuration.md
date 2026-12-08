@@ -38,7 +38,7 @@ values is safe.
 | Variable | Default | Effect |
 |---|---|---|
 | `JELLYBY_BOARD` | auto-detected | `pi4` or `zero3`. Only needed if detection fails (you'll be asked) |
-| `JELLYBY_MPV_DEBS` | empty | ZERO 3 only: space-separated paths or URLs of MPP-enabled mpv/ffmpeg `.deb`s to install instead of Debian's mpv |
+| `JELLYBY_MPV_DEBS` | empty | ZERO 3 only: space-separated paths or URLs of MPP-enabled mpv `.deb`s (e.g. the `jellyby-mpv` package) to install alongside Debian's mpv for `rkmpp` hardware decode. `setup.sh` `apt-mark hold`s `jellyby-mpv`. On a running board prefer `scripts/install-mpv-rockchip.sh` |
 | `JELLYBY_HOLD_KERNEL` | `1` | ZERO 3 only: `0` = don't `apt-mark hold` the kernel packages |
 | `JELLYBY_THEATER` | `0` | `1` = also install Jellyfin Media Player (flatpak) / Emby Theater |
 | `JELLYBY_OFFLINE` | `0` | CI only (image build in a chroot) — don't set by hand |
@@ -66,7 +66,7 @@ is published:
 | Variable | Default | Effect |
 |---|---|---|
 | `ZERO3_BASE_IMAGE_URL` | `https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal` | Armbian image the ZERO 3 build starts from — set it if the default link stops working |
-| `ZERO3_MPV_DEBS` | empty | URLs of MPP-enabled mpv/ffmpeg `.deb`s baked into the ZERO 3 image (same as `JELLYBY_MPV_DEBS`) |
+| `ZERO3_MPV_DEBS` | empty (auto) | Override: URLs/paths of MPP-enabled mpv `.deb`s baked into the ZERO 3 image. Left empty, the image build auto-downloads the latest `jellyby-mpv` release asset (built by `build-mpv-rockchip.yml`) and installs it |
 
 ## Configuration files
 
