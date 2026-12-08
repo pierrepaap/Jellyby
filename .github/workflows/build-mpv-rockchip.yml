@@ -107,15 +107,17 @@ jobs:
           git remote add origin "$MPP_REPO"
           git fetch --depth 1 origin "$MPP_SHA"
           git checkout FETCH_HEAD
-          mkdir build && cd build
-          cmake .. \
+          # The mpp repo ships a tracked build/ dir; use a clean out-of-tree
+          # build directory with explicit -S/-B so we never configure in it.
+          rm -rf /tmp/mpp-build
+          cmake -S . -B /tmp/mpp-build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$PREFIX" \
             -DCMAKE_INSTALL_LIBDIR=lib \
             -DBUILD_SHARED_LIBS=ON \
             -DBUILD_TEST=OFF
-          make -j"$(nproc)"
-          make install
+          cmake --build /tmp/mpp-build -j"$(nproc)"
+          cmake --install /tmp/mpp-build
           # expose to the following pkg-config / linker steps
           echo "PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$PREFIX/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
@@ -129,14 +131,15 @@ jobs:
           git remote add origin "$RGA_REPO"
           git fetch --depth 1 origin "$RGA_SHA"
           git checkout FETCH_HEAD
-          meson setup build \
+          rm -rf /tmp/rga-build
+          meson setup /tmp/rga-build . \
             --prefix="$PREFIX" \
             --libdir=lib \
             --buildtype=release \
             -Dlibdrm=false \
             -Dlibrga_demo=false
-          ninja -C build
-          ninja -C build install
+          ninja -C /tmp/rga-build
+          ninja -C /tmp/rga-build install
           ls -l "$PREFIX/lib"/librga* || true
 
       # --- 3. ffmpeg-rockchip (links MPP + RGA) -> libav*.so.61/59/61 -------
@@ -186,7 +189,8 @@ jobs:
           # Point mpv at our private ffmpeg + libs; rpath $ORIGIN/../lib so the
           # installed binary finds its bundled libs with no LD_LIBRARY_PATH.
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-          meson setup build \
+          rm -rf /tmp/mpv-build
+          meson setup /tmp/mpv-build . \
             --prefix="$PREFIX" \
             --libdir=lib \
             --buildtype=release \
@@ -195,13 +199,15 @@ jobs:
             -Dlua=disabled \
             -Dgpl=true \
             -Degl=enabled \
+            -Degl-x11=enabled \
+            -Degl-drm=enabled \
             -Dgbm=enabled \
             -Ddrm=enabled \
             -Dx11=enabled \
-            -Dlibplacebo-next=disabled \
             -Dc_link_args="-Wl,-rpath,\$ORIGIN/../lib -L$PREFIX/lib"
-          ninja -C build
-          ninja -C build install
+          # mpv.conf uses gpu-context=x11egl on the board, so egl-x11 must be in
+          ninja -C /tmp/mpv-build
+          ninja -C /tmp/mpv-build install
           ls -l "$PREFIX/bin/mpv" "$PREFIX/lib"/libmpv.so* || true
 
       # --- 5. Normalise rpath + sanity-check linkage -----------------------
