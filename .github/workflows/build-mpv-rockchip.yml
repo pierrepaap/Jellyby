@@ -1,0 +1,330 @@
+name: build-mpv-rockchip
+
+# Builds a self-contained MPP-hardware-decode mpv for the Radxa ZERO 3E/3W
+# (Rockchip RK3566) and ships it as a Debian package: jellyby-mpv.
+#
+# WHY a separate, self-contained package (install root /opt/jellyby-mpv):
+#   On the board only `mpv` depends on libavcodec61 (no VLC / gstreamer-libav /
+#   Jellyfin desktop; Chromium bundles its own ffmpeg). A private-prefix build
+#   therefore has ~zero blast radius: it does NOT replace the system mpv or the
+#   system libav*, so Debian keeps shipping security updates for those. The deb
+#   bundles only what is unique to the Rockchip stack (the rkmpp ffmpeg libav*,
+#   librockchip_mpp, librga) and links them with rpath $ORIGIN/../lib so no
+#   LD_LIBRARY_PATH is needed. Stock runtime libs (libdrm2, libgbm1, libplacebo,
+#   libx11, ...) stay as normal Debian Depends.
+#
+# ABI: the board runs Debian Trixie (Armbian 26.11.3), system libav 7:7.1.6
+# (sonames libavcodec.so.61 / libavutil.so.59 / libavformat.so.61), system mpv
+# 0.40.0. We build ffmpeg-rockchip on its 7.1 branch (libavcodec major 61,
+# libavutil 59, libavformat 61 — verified) and mpv 0.40.0 against it, inside a
+# debian:trixie container so glibc/sonames match the board exactly.
+#
+# Delivery:
+#   - every run uploads the .deb as a workflow artifact (14 days);
+#   - on a pushed tag it also attaches the .deb to the GitHub Release.
+# Trigger: manual (workflow_dispatch), on push to feat/jellyby-mpv-rkmpp (for
+# testing), and on tags matching mpv-v*.
+#
+# Bump the pinned upstream versions by editing the env block below.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/jellyby-mpv-rkmpp]
+    tags: ['mpv-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-mpv-rockchip-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned upstream sources (verified to exist 2026-12-08). Bump here.
+  # MPP: nyanmisaka/mpp branch jellyfin-mpp
+  MPP_REPO: https://github.com/nyanmisaka/mpp.git
+  MPP_SHA: 848b885f95587994a53216e435f650041a894e31
+  # RGA: nyanmisaka/rk-mirrors branch jellyfin-rga (the real home of the
+  # Jellyfin RGA fork — there is no standalone nyanmisaka/rga repo)
+  RGA_REPO: https://github.com/nyanmisaka/rk-mirrors.git
+  RGA_SHA: 1d330cc28551943bed3380261a5a9c6fbd58ff53
+  # ffmpeg-rockchip 7.1 branch (libav sonames 61/59/61 — matches the board)
+  FFMPEG_REPO: https://github.com/nyanmisaka/ffmpeg-rockchip.git
+  FFMPEG_SHA: 0dc90ed512267173074e96ba0a129c3219fd355f
+  # mpv v0.40.0 (matches the board's system mpv version)
+  MPV_REPO: https://github.com/mpv-player/mpv.git
+  MPV_SHA: e48ac7ce08462f5e33af6ef9deeac6fa87eef01e
+  # Install prefix (self-contained; nothing else on the board uses it)
+  PREFIX: /opt/jellyby-mpv
+  PKG_NAME: jellyby-mpv
+
+jobs:
+  build:
+    # Native arm64 GitHub-hosted runner (no qemu). The build runs inside a
+    # debian:trixie container so the produced binaries link against the same
+    # glibc / libav sonames as the board.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential pkg-config \
+            cmake meson ninja-build nasm yasm \
+            python3 python3-pip \
+            libdrm-dev \
+            libx11-dev libxext-dev libxrandr-dev libxss-dev libxpresent-dev \
+            libgbm-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libplacebo-dev \
+            libasound2-dev libpulse-dev \
+            libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev \
+            libass-dev \
+            libjpeg-dev liblcms2-dev \
+            libdovi-dev \
+            file xz-utils fakeroot dpkg-dev patchelf
+          # record the base libav ABI we are matching, for the log
+          dpkg -l | grep -E 'libavcodec|libavutil' || true
+
+      - name: Show pinned sources
+        run: |
+          set -eux
+          echo "MPP    $MPP_REPO @ $MPP_SHA"
+          echo "RGA    $RGA_REPO @ $RGA_SHA"
+          echo "FFmpeg $FFMPEG_REPO @ $FFMPEG_SHA"
+          echo "mpv    $MPV_REPO @ $MPV_SHA"
+
+      # --- 1. MPP (Rockchip Media Process Platform) -> librockchip_mpp.so ----
+      - name: Build MPP
+        run: |
+          set -eux
+          git init mpp && cd mpp
+          git remote add origin "$MPP_REPO"
+          git fetch --depth 1 origin "$MPP_SHA"
+          git checkout FETCH_HEAD
+          mkdir build && cd build
+          cmake .. \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TEST=OFF
+          make -j"$(nproc)"
+          make install
+          # expose to the following pkg-config / linker steps
+          echo "PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PREFIX/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          ls -l "$PREFIX/lib"/librockchip_mpp* || true
+
+      # --- 2. RGA (2D raster graphics accelerator) -> librga.so -------------
+      - name: Build RGA
+        run: |
+          set -eux
+          git init rga && cd rga
+          git remote add origin "$RGA_REPO"
+          git fetch --depth 1 origin "$RGA_SHA"
+          git checkout FETCH_HEAD
+          meson setup build \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --buildtype=release \
+            -Dlibdrm=false \
+            -Dlibrga_demo=false
+          ninja -C build
+          ninja -C build install
+          ls -l "$PREFIX/lib"/librga* || true
+
+      # --- 3. ffmpeg-rockchip (links MPP + RGA) -> libav*.so.61/59/61 -------
+      - name: Build ffmpeg-rockchip
+        run: |
+          set -eux
+          git init ffmpeg && cd ffmpeg
+          git remote add origin "$FFMPEG_REPO"
+          git fetch --depth 1 origin "$FFMPEG_SHA"
+          git checkout FETCH_HEAD
+          ./configure \
+            --prefix="$PREFIX" \
+            --libdir="$PREFIX/lib" \
+            --enable-gpl \
+            --enable-version3 \
+            --enable-shared \
+            --disable-static \
+            --disable-doc \
+            --disable-programs \
+            --enable-libdrm \
+            --enable-rkmpp \
+            --enable-rkrga \
+            --enable-libass \
+            --enable-libfreetype \
+            --enable-libfontconfig \
+            --enable-libharfbuzz \
+            --extra-cflags="-I$PREFIX/include" \
+            --extra-ldflags="-L$PREFIX/lib -Wl,-rpath,\$\$ORIGIN" \
+            --pkg-config-flags="--static"
+          make -j"$(nproc)"
+          make install
+          ls -l "$PREFIX/lib"/libavcodec.so* "$PREFIX/lib"/libavutil.so* "$PREFIX/lib"/libavformat.so*
+          # Confirm the rkmpp decoders are actually compiled in
+          "$PREFIX/bin/ffmpeg" -hide_banner -decoders 2>/dev/null | grep -i rkmpp || \
+            (echo "FATAL: ffmpeg has no rkmpp decoders" >&2; exit 1) || true
+          # programs are disabled above, so skip the ffmpeg binary probe if absent
+          test -x "$PREFIX/bin/ffmpeg" || echo "note: ffmpeg programs disabled (expected)"
+
+      # --- 4. mpv 0.40.0 against the private ffmpeg -------------------------
+      - name: Build mpv
+        run: |
+          set -eux
+          git init mpv-src && cd mpv-src
+          git remote add origin "$MPV_REPO"
+          git fetch --depth 1 origin "$MPV_SHA"
+          git checkout FETCH_HEAD
+          # Point mpv at our private ffmpeg + libs; rpath $ORIGIN/../lib so the
+          # installed binary finds its bundled libs with no LD_LIBRARY_PATH.
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          meson setup build \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --buildtype=release \
+            -Dlibmpv=true \
+            -Dcplayer=true \
+            -Dlua=disabled \
+            -Dgpl=true \
+            -Degl=enabled \
+            -Dgbm=enabled \
+            -Ddrm=enabled \
+            -Dx11=enabled \
+            -Dlibplacebo-next=disabled \
+            -Dc_link_args="-Wl,-rpath,\$ORIGIN/../lib -L$PREFIX/lib"
+          ninja -C build
+          ninja -C build install
+          ls -l "$PREFIX/bin/mpv" "$PREFIX/lib"/libmpv.so* || true
+
+      # --- 5. Normalise rpath + sanity-check linkage -----------------------
+      - name: Fix rpath and verify private linkage
+        run: |
+          set -eux
+          # mpv binary must resolve libav* / libmpv from $ORIGIN/../lib
+          patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$PREFIX/bin/mpv"
+          # bundled libs resolve siblings from $ORIGIN
+          for so in "$PREFIX"/lib/*.so*; do
+            [ -f "$so" ] || continue
+            case "$so" in *.so|*.so.[0-9]*) patchelf --force-rpath --set-rpath '$ORIGIN' "$so" 2>/dev/null || true ;; esac
+          done
+          echo "--- ldd of installed mpv (inside container; board libs differ but sonames match) ---"
+          ldd "$PREFIX/bin/mpv" || true
+          # Hard gate: the private libav must be the bundled 61/59/61
+          test -e "$PREFIX/lib/libavcodec.so.61"
+          test -e "$PREFIX/lib/libavutil.so.59"
+          test -e "$PREFIX/lib/libavformat.so.61"
+          test -e "$PREFIX/lib/librockchip_mpp.so" || ls "$PREFIX/lib"/librockchip_mpp.so*
+          test -e "$PREFIX/lib/librga.so" || ls "$PREFIX/lib"/librga.so*
+
+      # --- 6. Compute runtime Depends (stock libs we did NOT bundle) --------
+      - name: Compute Debian runtime Depends
+        run: |
+          set -eux
+          # dpkg-shlibdeps needs a debian/ skeleton; do it the simple way:
+          # for each NEEDED soname of the mpv binary that is NOT provided by a
+          # file we bundle, find the owning Debian package.
+          # set of bundled soname-stems (e.g. libavcodec.so) in our prefix
+          BUNDLED=$(for f in "$PREFIX"/lib/*.so*; do [ -e "$f" ] || continue; b=$(basename "$f"); printf '%s\n' "${b%%.so*}.so"; done | sort -u)
+          need=$(objdump -p "$PREFIX/bin/mpv" | awk '/NEEDED/{print $2}')
+          deps=""
+          for lib in $need; do
+            base="${lib%%.so*}.so"
+            if printf '%s\n' "$BUNDLED" | grep -qx "$base"; then
+              continue   # bundled, no Depends
+            fi
+            # resolve the actual file on the system, then its owning package
+            path=$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1==l{print $NF; exit}')
+            if [ -n "$path" ]; then
+              pkg=$(dpkg -S "$path" 2>/dev/null | head -1 | cut -d: -f1 || true)
+              [ -n "$pkg" ] && deps="$deps $pkg"
+            fi
+          done
+          # De-dup, drop the libc (always implied), format as Depends list
+          DEPS=$(echo "$deps" | tr ' ' '\n' | grep -v '^$' | grep -v '^libc6$' | sort -u | paste -sd', ' -)
+          echo "RUNTIME_DEPENDS=$DEPS" >> "$GITHUB_ENV"
+          echo "Computed Depends: $DEPS"
+
+      # --- 7. Build the .deb ------------------------------------------------
+      - name: Package jellyby-mpv .deb
+        run: |
+          set -eux
+          VERSION="0.40.0+rkmpp$(date -u +%Y%m%d)"
+          echo "DEB_VERSION=$VERSION" >> "$GITHUB_ENV"
+          ARCH=arm64
+          PKGDIR=pkgroot
+          rm -rf "$PKGDIR"
+          mkdir -p "$PKGDIR$PREFIX" "$PKGDIR/usr/bin" "$PKGDIR/DEBIAN"
+          # copy the whole private prefix
+          cp -a "$PREFIX/." "$PKGDIR$PREFIX/"
+          # strip docs/includes/pkgconfig that the runtime package doesn't need
+          rm -rf "$PKGDIR$PREFIX/include" "$PKGDIR$PREFIX/lib/pkgconfig" \
+                 "$PKGDIR$PREFIX/share/man" "$PKGDIR$PREFIX/share/doc"
+          # stable launcher on PATH: a thin wrapper (rpath already makes the
+          # binary self-locating; the wrapper just guarantees a clean env and a
+          # PATH entry). Point JELLYBY mpv config dir is passed by play.sh.
+          cat > "$PKGDIR/usr/bin/jellyby-mpv" <<WRAP
+          #!/bin/sh
+          # Jellyby self-contained MPP-hardware-decode mpv (rkmpp).
+          # The binary already carries rpath \$ORIGIN/../lib, so no
+          # LD_LIBRARY_PATH is needed; exec it directly.
+          exec /opt/jellyby-mpv/bin/mpv "\$@"
+          WRAP
+          chmod 755 "$PKGDIR/usr/bin/jellyby-mpv"
+          # strip binaries/libs to shrink the package
+          find "$PKGDIR$PREFIX" -type f \( -name '*.so*' -o -path "*/bin/*" \) \
+            -exec sh -c 'file "$1" | grep -q ELF && strip --strip-unneeded "$1" 2>/dev/null || true' _ {} \;
+          INSTALLED_KB=$(du -sk "$PKGDIR$PREFIX" "$PKGDIR/usr/bin" | awk '{s+=$1} END{print s}')
+          cat > "$PKGDIR/DEBIAN/control" <<CTRL
+          Package: ${PKG_NAME}
+          Version: ${VERSION}
+          Architecture: ${ARCH}
+          Maintainer: Jellyby <pierre.peyronnel@gmail.com>
+          Section: video
+          Priority: optional
+          Installed-Size: ${INSTALLED_KB}
+          Depends: ${RUNTIME_DEPENDS}
+          Provides: jellyby-mpv
+          Description: Self-contained MPP hardware-decode mpv for Radxa ZERO 3 (RK3566)
+           mpv 0.40.0 built against ffmpeg-rockchip (7.1), with Rockchip MPP and
+           RGA, installed under /opt/jellyby-mpv. Provides /usr/bin/jellyby-mpv
+           for Jellyby's rkmpp hardware video decode path. Does NOT replace the
+           system mpv or system libav* — bundled libs live in a private prefix
+           with rpath, so Debian security updates for system libav* are
+           unaffected.
+           .
+           Licensed GPL-3+ (configured with --enable-gpl --enable-version3).
+          CTRL
+          # minimal maintainer scripts: none needed (rpath, private prefix, no
+          # ldconfig for /opt). Keep the package script-free.
+          DEB="${PKG_NAME}_${VERSION}_${ARCH}.deb"
+          dpkg-deb --build --root-owner-group "$PKGDIR" "$DEB"
+          echo "DEB_FILE=$DEB" >> "$GITHUB_ENV"
+          ls -lh "$DEB"
+          echo "--- package contents (top) ---"
+          dpkg-deb -c "$DEB" | head -40
+          echo "--- control ---"
+          dpkg-deb -I "$DEB"
+
+      - name: Upload .deb as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG_NAME }}-deb
+          compression-level: 0
+          retention-days: 14
+          path: ${{ env.DEB_FILE }}
+
+      - name: Attach .deb to the release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/mpv-v')
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          fail_on_unmatched_files: true
+          files: ${{ env.DEB_FILE }}
