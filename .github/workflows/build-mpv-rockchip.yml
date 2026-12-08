@@ -82,6 +82,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxss-dev libxpresent-dev \
             libgbm-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev \
             libplacebo-dev \
+            libdisplay-info-dev \
             libasound2-dev libpulse-dev \
             libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev \
             libass-dev \
