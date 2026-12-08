@@ -94,12 +94,13 @@ as `rootfs.tar.xz` — rename it).
 
 ## Option D — Radxa ZERO 3E/3W (experimental)
 
-> Partly verified on ZERO 3E hardware (2026-12-08): the image boots, board
-> detection, service health and device permissions are confirmed (see
-> [First checks](#first-checks-on-the-zero-3)). Still unconfirmed on hardware:
-> CEC remote key mapping end-to-end, and `rkmpp` **hardware** video decode
-> end-to-end (stock mpv lacks it; the supported fix is the `jellyby-mpv`
-> package — see the video-decoding note below).
+> Supported — verified on ZERO 3E hardware (2026-12-08): image boot, board
+> auto-detection, service health, device permissions, and `rkmpp` **hardware
+> decode** are all confirmed (decode verified via `rkmpp-copy`; see
+> [First checks](#first-checks-on-the-zero-3) and the video-decoding note
+> below). Still unverified end-to-end on hardware: CEC remote-control key
+> mapping, HDMI audio routing (no default `asound.conf`), and on-screen
+> zero-copy `--hwdec=rkmpp` playback via the kiosk.
 
 You need: the board, a microSD card (16 GB+), a **micro-HDMI** cable to the
 display, Ethernet (the 3E has no Wi-Fi), and a USB-C power supply.
@@ -170,6 +171,10 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 > path), installs it, holds it, and verifies `rkmpp`:
 >
 > ```bash
+> # one-liner (fetches the installer from main and runs it):
+> curl -fsSL https://raw.githubusercontent.com/pierrepaap/Jellyby/main/scripts/install-mpv-rockchip.sh | sudo bash
+>
+> # or, from a checkout:
 > cd ~/Jellyby
 > sudo scripts/install-mpv-rockchip.sh                 # latest release asset
 > # or: sudo scripts/install-mpv-rockchip.sh ./jellyby-mpv_*_arm64.deb

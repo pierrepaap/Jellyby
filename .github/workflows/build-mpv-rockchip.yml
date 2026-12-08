@@ -22,15 +22,15 @@ name: build-mpv-rockchip
 # Delivery:
 #   - every run uploads the .deb as a workflow artifact (14 days);
 #   - on a pushed tag it also attaches the .deb to the GitHub Release.
-# Trigger: manual (workflow_dispatch), on push to feat/jellyby-mpv-rkmpp (for
-# testing), and on tags matching mpv-v*.
+# Trigger: manual (workflow_dispatch), on push to main (the feature branch was
+# merged 2026-12-08), and on tags matching mpv-v*.
 #
 # Bump the pinned upstream versions by editing the env block below.
 
 on:
   workflow_dispatch:
   push:
-    branches: [feat/jellyby-mpv-rkmpp]
+    branches: [main]
     tags: ['mpv-v*']
 
 permissions:
