@@ -186,11 +186,28 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 > ```
 >
 > Until both of those succeed, HW decode is **not** confirmed working — the
-> stock mpv lacks `rkmpp` entirely. **4K** HEVC also needs more contiguous
-> memory: set `extraargs=... cma=512M` in `/boot/armbianEnv.txt` and reboot
-> (1080p is fine at the default 256M). Rollback is clean:
+> stock mpv lacks `rkmpp` entirely. **Keep the default `cma=256M`** on the
+> ZERO 3E — do **not** raise it to 512M on a 1 GB board (see the CMA note
+> below). Rollback is clean:
 > `sudo apt-mark unhold jellyby-mpv && sudo apt remove jellyby-mpv` (the system
 > mpv keeps working).
+
+**Memory / CMA notes (ZERO 3E, 1 GB).** Keep the default `cma=256M` in
+`/boot/armbianEnv.txt`. Measured on real ZERO 3E (1 GB) hardware (2026-12-08): a
+1080p H.264/HEVC rkmpp decode uses only ~20 MB of CMA, and the full 1080p
+playback path (HDMI framebuffer + Chromium GPU surfaces + decode reference
+frames) stays under ~100 MB — leaving >150 MB of CMA headroom at 256M, with no
+allocation failures observed. **Do not set `cma=512M` on a 1 GB board:** CMA is
+reserved (not shared) memory, so 512M leaves only ~450 MB of normal RAM for the
+OS + Chromium kiosk + mpv — below the measured idle working set (~410 MB used
+with the kiosk up) — causing SD-card swap thrash and likely OOM, while
+over-reserving memory the decoder never uses. **4K:** the RK3566 can
+hardware-decode 4K (verified), but with 1 GB RAM the ZERO 3E should be treated
+as a **1080p-grade player** — 4K is not recommended here because total RAM (not
+CMA) is the limiter: a 4K decode plus a 4K framebuffer and Chromium's heavier 4K
+surfaces crowd the limited free RAM. Use a higher-RAM board (e.g. a 2–4 GB
+RK3566/RK3588 device) for 4K; there a modest `cma` bump to ~320–384M is the
+step, and only if CMA allocation failures actually appear.
 >
 > See [Settings reference](configuration.md#settings-reference) for
 > `JELLYBY_MPV_DEBS` and `ZERO3_MPV_DEBS`.
