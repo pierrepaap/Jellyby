@@ -12,8 +12,18 @@ servers) with the remote. Input is strictly validated, then applied by
 `sudo /opt/jellyby/netapply.sh`, which may only run specific `nmcli`
 subcommands (see `/etc/sudoers.d/jellyby`).
 
-**Locked out by a bad static config?** From a local console:
-`sudo /opt/jellyby/netapply.sh eth0 dhcp`.
+**Locked out by a bad static config?** From a local console, first find your
+wired interface name, then reset it to DHCP:
+
+```bash
+ip -br link            # or: ls /sys/class/net
+sudo /opt/jellyby/netapply.sh <interface> dhcp
+```
+
+The interface name depends on the board and kernel. On the **Raspberry Pi 4**
+it is `eth0`. On the **Radxa ZERO 3E with the vendor (6.1) kernel** the wired
+interface is typically **`end1`** (not `eth0`/`end0`) — verified on ZERO 3E
+hardware (2026-12-08). Substitute whatever `ip -br link` reports.
 
 ## Settings reference
 

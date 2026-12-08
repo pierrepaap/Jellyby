@@ -35,17 +35,18 @@ boot the Pi on HDMI0 + Ethernet, then
 
 | | Raspberry Pi 4 | Radxa ZERO 3E / 3W (experimental) |
 |---|---|---|
-| Status | supported, tested | **untested on hardware** — code paths in place |
+| Status | supported, tested | **experimental** — image/board-detect/services/perms verified on ZERO 3E (2026-12-08); CEC remote + rkmpp HW decode still unconfirmed |
 | Base OS | Raspberry Pi OS Lite 64-bit | Armbian, **vendor (6.1) kernel** |
 | HEVC hardware decode | rpivid via v4l2-request (Pi OS's mpv) | Rockchip MPP — needs an **MPP-enabled mpv** (see below) |
-| HDMI-CEC | `/dev/cec0` (vc4-kms) | `/dev/cec0` (dw-hdmi) — likely enabled by the vendor device tree, unconfirmed |
+| HDMI-CEC | `/dev/cec0` (vc4-kms) | `/dev/cec0` (dw-hdmi) present & `cec-kbd` active (verified 2026-12-08); remote key mapping still unconfirmed |
 | Boot config | `config.txt` (written by `setup.sh`) | `/boot/armbianEnv.txt` (left as shipped) |
 | Image | `jellyby-pi4.img.xz`, Imager, PINN | `jellyby-zero3.img.xz` (flash with Etcher / `dd`) |
 | RAM | 2 GB+ | 1 GB works but is tight (Chromium + 4K mpv) — 2 GB+ preferred |
 
 `setup.sh` detects the board by itself and installs the matching mpv
-hardware-decode profile. ZERO 3 install steps:
-[Install → Option D](docs/install.md#option-d--radxa-zero-3e3w-experimental-untested-on-hardware).
+hardware-decode profile (board auto-detection verified on ZERO 3E, 2026-12-08).
+ZERO 3 install steps:
+[Install → Option D](docs/install.md#option-d--radxa-zero-3e3w-experimental).
 
 ## Architecture
 

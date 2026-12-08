@@ -92,7 +92,13 @@ stick**. PINN looks for one tarball per partition named after its label, so
 the root tarball must be called `root.tar.xz` (releases up to v0.6.2 ship it
 as `rootfs.tar.xz` — rename it).
 
-## Option D — Radxa ZERO 3E/3W (experimental, untested on hardware)
+## Option D — Radxa ZERO 3E/3W (experimental)
+
+> Partly verified on ZERO 3E hardware (2026-12-08): the image boots, board
+> detection, service health and device permissions are confirmed (see
+> [First checks](#first-checks-on-the-zero-3)). Still unconfirmed on hardware:
+> CEC remote key mapping end-to-end, and `rkmpp` **hardware** video decode
+> (stock mpv lacks it — needs the MPP debs).
 
 You need: the board, a microSD card (16 GB+), a **micro-HDMI** cable to the
 display, Ethernet (the 3E has no Wi-Fi), and a USB-C power supply.
@@ -135,11 +141,17 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
    kernel packages so an upgrade can't drop the vendor kernel.
 4. After the reboot the launcher appears on HDMI. Continue with the checks.
 
-> **Video decoding.** Without extra steps, Jellyby uses Debian's mpv, which
-> **cannot** use the RK3566 hardware decoder: playback works but decodes in
-> software (fine for 1080p H.264, too slow for 4K/HEVC). Once you have .deb
-> packages of an mpv built against
-> [ffmpeg-rockchip](https://github.com/nyanmisaka/ffmpeg-rockchip), re-run the
+> **Video decoding — software-only until you install MPP-enabled mpv.** Without
+> extra steps, Jellyby uses Debian's stock mpv, which **cannot** use the RK3566
+> hardware decoder: `rkmpp` is absent from `mpv --hwdec=help`, so
+> `board-zero3.conf`'s `hwdec=rkmpp,…` silently falls back to **software**
+> decode (fine for 1080p H.264, too slow for 4K/HEVC). Verified on ZERO 3E
+> hardware (2026-12-08): the stock Trixie vendor image ships **mpv 0.40.0**
+> (FFmpeg 7.1.2) with **no MPP linkage** — the comma-list `hwdec` syntax itself
+> is fine (0.40 ≥ 0.36), but there is nothing for `rkmpp` to bind to.
+>
+> To get hardware decode you need .deb packages of an mpv built against
+> [ffmpeg-rockchip](https://github.com/nyanmisaka/ffmpeg-rockchip); re-run the
 > installer with them — it is safe to re-run:
 >
 > ```bash
@@ -147,13 +159,34 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 > sudo JELLYBY_MPV_DEBS="/home/me/debs/mpv_*.deb /home/me/debs/libmpv2_*.deb" ./setup.sh
 > ```
 >
+> Then confirm the decoder is actually present and used:
+>
+> ```bash
+> mpv --hwdec=help | grep rkmpp                       # should now list rkmpp
+> mpv --hwdec=rkmpp --msg-level=vd=v <file>           # "Using hardware decoding (rkmpp)"
+> ```
+>
+> Until both of those succeed, HW decode is **not** confirmed working — the
+> stock mpv lacks `rkmpp` entirely.
+>
 > See [Settings reference](configuration.md#settings-reference) for what this variable takes.
+
+> **HDMI audio.** Verified on ZERO 3E hardware (2026-12-08): the HDMI audio
+> card exists (`aplay -l` shows `card 0: rockchiphdmi0 [rockchip-hdmi0]`,
+> device 0), but the ZERO 3 has **no `/etc/asound.conf`** — the shipped
+> `asound-pi4.conf` default is Pi-4 only. If audio doesn't route to HDMI, read
+> the real card/device from `aplay -l` and either create `/etc/asound.conf`
+> pointing the default PCM at the HDMI card, or pass mpv an explicit
+> `--audio-device`. Don't hardcode a card index — it may differ on your box.
 
 ### First checks on the ZERO 3
 
 Over SSH:
 
 ```bash
+cat /proc/device-tree/model; echo                      # expect "Radxa ZERO 3"
+cat /etc/jellyby/board                                 # expect "zero3" (auto-detected)
+ip -br link                                            # wired interface name (see note)
 ls /dev/cec0 /dev/mpp_service /dev/rga /dev/dma_heap   # CEC + decoder device nodes exist?
 cec-ctl -d /dev/cec0 --show-topology                   # TV and other HDMI devices visible?
 journalctl -u cec-kbd -b                               # adapter opened, address claimed, keys
@@ -161,9 +194,24 @@ aplay -l                                               # HDMI audio card name
 mpv --hwdec=rkmpp --msg-level=vd=v <video-file>        # look for "Using hardware decoding (rkmpp)"
 ```
 
+**Wired interface name.** Verified on ZERO 3E hardware (2026-12-08): with the
+vendor (6.1) kernel the Ethernet interface is **`end1`** — not `eth0` and not
+`end0`. Use whatever `ip -br link` reports when you reference it (e.g. in the
+[network-recovery command](configuration.md#network-settings)).
+
+**Verified on ZERO 3E hardware (2026-12-08):** board auto-detection works
+(`/proc/device-tree/model` = "Radxa ZERO 3" → `/etc/jellyby/board` = `zero3`);
+the udev rule is applied (decoder/RGA/dma_heap/CEC nodes are `0660`, group
+`video`, and the `media` service user is in `video`+`render`+`audio`); all
+Jellyby services are active and the web UI is bound to `127.0.0.1:8901`
+(localhost-only by design); DRM reports `HDMI-A-1 connected`; CMA is 256M;
+kernel `6.1.172-vendor-rk35xx` (Debian Trixie). `/dev/cec0` exists with the
+correct perms and `cec-kbd` is active — but the **actual remote key mapping is
+still unconfirmed** (owner-to-verify); treat CEC end-to-end as experimental.
+
 - `/dev/cec0` missing → the board's device tree needs a CEC overlay
   (`overlays=...` in `/boot/armbianEnv.txt`); the remote won't work until then.
   A keyboard plugged into the board works meanwhile.
 - Keys don't arrive → see [CEC remote mapping](usage.md#cec-remote-mapping).
-- No "Using hardware decoding" line → mpv is not MPP-enabled (see the
-  video decoding note above).
+- No "Using hardware decoding" line → mpv is not MPP-enabled: the stock Debian
+  mpv lacks `rkmpp` and decodes in software (see the video decoding note above).
