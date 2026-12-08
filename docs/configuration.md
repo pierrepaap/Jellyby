@@ -1,0 +1,68 @@
+# Configuration
+
+- [Network settings](#network-settings)
+- [Settings reference](#settings-reference)
+- [Configuration files](#configuration-files)
+
+## Network settings
+
+Settings → Network shows the live NetworkManager state and lets you switch an
+interface between **DHCP** and **static** (address/CIDR, gateway, up to 3 DNS
+servers) with the remote. Input is strictly validated, then applied by
+`sudo /opt/jellyby/netapply.sh`, which may only run specific `nmcli`
+subcommands (see `/etc/sudoers.d/jellyby`).
+
+**Locked out by a bad static config?** From a local console:
+`sudo /opt/jellyby/netapply.sh eth0 dhcp`.
+
+## Settings reference
+
+All Jellyby options are environment variables. They are **optional** — the
+defaults are right for a normal install. There are three places they go:
+
+**1. On the command line of `setup.sh`** (on the board, at install time — put
+them *after* `sudo` so sudo keeps them), e.g.
+`sudo JELLYBY_THEATER=1 ./setup.sh`. Re-running `setup.sh` with different
+values is safe.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `JELLYBY_BOARD` | auto-detected | `pi4` or `zero3`. Only needed if detection fails (you'll be asked) |
+| `JELLYBY_MPV_DEBS` | empty | ZERO 3 only: space-separated paths or URLs of MPP-enabled mpv/ffmpeg `.deb`s to install instead of Debian's mpv |
+| `JELLYBY_HOLD_KERNEL` | `1` | ZERO 3 only: `0` = don't `apt-mark hold` the kernel packages |
+| `JELLYBY_THEATER` | `0` | `1` = also install Jellyfin Media Player (flatpak) / Emby Theater |
+| `JELLYBY_OFFLINE` | `0` | CI only (image build in a chroot) — don't set by hand |
+
+**2. In the `cec-kbd` service** (on the board, any time):
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CEC_KBD_ACTIVATE` | `0` | `1` = at start, turn the TV on and switch it to the Jellyby input |
+| `CEC_KBD_PORT` | all `/dev/cec0`–`3` | only use these CEC devices, e.g. `/dev/cec0` |
+
+```bash
+sudo systemctl edit cec-kbd
+#   add these lines, save:
+#   [Service]
+#   Environment=CEC_KBD_ACTIVATE=1
+sudo systemctl restart cec-kbd
+```
+
+**3. As GitHub repository variables** (only if you build release images: on
+GitHub → repo **Settings → Secrets and variables → Actions → Variables** tab →
+*New repository variable*). They're read by the image build when a release
+is published:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `ZERO3_BASE_IMAGE_URL` | `https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal` | Armbian image the ZERO 3 build starts from — set it if the default link stops working |
+| `ZERO3_MPV_DEBS` | empty | URLs of MPP-enabled mpv/ffmpeg `.deb`s baked into the ZERO 3 image (same as `JELLYBY_MPV_DEBS`) |
+
+## Configuration files
+
+| File | Purpose | Edit via |
+|---|---|---|
+| `/etc/jellyby/apps.json` | launcher tiles (name / type / server / url / item) | launcher Settings or SSH |
+| `/etc/jellyby/players.json` | media-server credentials + cached tokens (`media:media`, 0600) | SSH |
+| `/etc/jellyby/cec-keymap.conf` | CEC button → key mapping | SSH |
+| `/etc/default/readsb` | readsb options + optional push target | SSH |
