@@ -242,6 +242,49 @@ class LauncherTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     v(bad)
 
+    # --- apply invocation: zero3 must escalate the whole script -------------
+
+    def test_apply_zero3_prefixes_sudo(self):
+        # Bug 1: jellyby-web runs as unprivileged `media`; on zero3 netapply.sh
+        # writes /etc/netplan (root-only) so the WHOLE script must run as root.
+        # The POST handler must invoke `sudo -n /opt/jellyby/netapply.sh ...`.
+        iface = sorted(os.listdir("/sys/class/net"))[0]
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, "applied", "")
+
+        with mock.patch.object(self.server_mod, "read_board", return_value="zero3"), \
+                mock.patch.object(self.server_mod.os, "geteuid", return_value=1000), \
+                mock.patch.object(self.server_mod, "SYS_CLASS_NET", "/sys/class/net"), \
+                mock.patch.object(self.server_mod.subprocess, "run", side_effect=fake_run):
+            code, res = self.call("/api/network",
+                                  {"interface": iface, "mode": "dhcp", "confirm": True})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(captured["cmd"][:3],
+                         ["/usr/bin/sudo", "-n", self.server_mod.NETAPPLY_SH])
+        self.assertEqual(captured["cmd"][3:], [iface, "dhcp"])
+
+    def test_apply_pi4_no_sudo_prefix(self):
+        # pi4: the script self-sudoes its nmcli calls, so it is invoked directly
+        # (no outer sudo) and must not regress.
+        iface = sorted(os.listdir("/sys/class/net"))[0]
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, "applied", "")
+
+        with mock.patch.object(self.server_mod, "read_board", return_value="pi4"), \
+                mock.patch.object(self.server_mod, "SYS_CLASS_NET", "/sys/class/net"), \
+                mock.patch.object(self.server_mod.subprocess, "run", side_effect=fake_run):
+            code, res = self.call("/api/network",
+                                  {"interface": iface, "mode": "dhcp", "confirm": True})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(captured["cmd"][0], self.server_mod.NETAPPLY_SH)
+        self.assertNotIn("/usr/bin/sudo", captured["cmd"])
+
     # --- credentials (/api/players) ----------------------------------------
 
     def test_players_credentials_flow(self):
@@ -372,6 +415,89 @@ class Zero3NetworkStateTest(unittest.TestCase):
         self.assertEqual(end1["method"], "auto")
         self.assertEqual(end1["connection"], "99-jellyby-end1.yaml")
 
+    def test_dns_from_resolvectl_preferred_over_resolv_conf(self):
+        # Bug 2: /etc/resolv.conf is the systemd-resolved STUB (127.0.0.53); the
+        # real resolver must come from `resolvectl dns <iface>`.
+        with open(self.resolv, "w") as f:
+            f.write("# stub\nnameserver 127.0.0.53\n")
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            r = subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:3] == ["ip", "-j", "addr"]:
+                r.stdout = self.IP_ADDR
+            elif cmd[:3] == ["ip", "-j", "route"]:
+                r.stdout = self.IP_ROUTE
+            elif cmd[:2] == ["resolvectl", "dns"]:
+                # per-link query for end1 returns the real LAN resolver
+                if len(cmd) > 2 and cmd[2] == "end1":
+                    r.stdout = "192.168.178.1 fd0b::1\n"
+                else:
+                    r.stdout = ""
+            return r
+
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.object(self.server_mod, "SYS_CLASS_NET", self.sysnet), \
+                mock.patch.object(self.server_mod, "NETPLAN_DROPIN",
+                                  os.path.join(self.netplan, "99-jellyby-{iface}.yaml")), \
+                mock.patch.object(self.server_mod, "RESOLV_CONF", self.resolv), \
+                mock.patch.object(self.server_mod.subprocess, "run", side_effect=fake_run):
+            out = self.server_mod.network_state_zero3()
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        # real IPv4 resolver, IPv6 dropped, stub 127.0.0.53 never shown
+        self.assertEqual(end1["dns"], ["192.168.178.1"])
+        self.assertNotIn("127.0.0.53", end1["dns"])
+
+    def test_dns_resolv_conf_fallback_filters_loopback_stub(self):
+        # resolvectl unavailable (empty) -> fall back to resolv.conf, but the
+        # loopback stub entry must be filtered out (never surfaced to the UI).
+        with open(self.resolv, "w") as f:
+            f.write("nameserver 127.0.0.53\nnameserver 192.168.178.1\n")
+        out = self.run_state()  # fake_run returns empty for resolvectl
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        self.assertEqual(end1["dns"], ["192.168.178.1"])
+
+    def test_static_detected_from_non_jellyby_netplan_file(self):
+        # Bug 2 (secondary): a hand-written/Armbian static file (not the jellyby
+        # drop-in) must still make the UI report method=manual, not "auto".
+        with open(os.path.join(self.netplan, "20-static-end1.yaml"), "w") as f:
+            f.write("network:\n  version: 2\n  ethernets:\n    end1:\n"
+                    "      dhcp4: no\n      addresses:\n        - 192.168.178.247/24\n")
+        out = self.run_state()  # no 99-jellyby drop-in present
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        self.assertEqual(end1["method"], "manual")
+        self.assertEqual(end1["connection"], "20-static-end1.yaml")
+
+    def test_method_from_networkctl_static_source(self):
+        # The netplan YAML is root-only; method must come from networkctl
+        # (media-readable). ConfigSource "static" on the IPv4 address -> manual,
+        # even with no readable drop-in.
+        netctl = json.dumps({"Addresses": [
+            {"Family": 2, "Address": [192, 168, 1, 50], "ConfigSource": "static"},
+            {"Family": 10, "Address": [0] * 16, "ConfigSource": "DHCPv6"},
+        ]})
+
+        def fake_run(cmd, **kw):
+            r = subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[:3] == ["ip", "-j", "addr"]:
+                r.stdout = self.IP_ADDR
+            elif cmd[:3] == ["ip", "-j", "route"]:
+                r.stdout = self.IP_ROUTE
+            elif cmd[:1] == ["networkctl"] and "end1" in cmd:
+                r.stdout = netctl
+            return r
+
+        with mock.patch.dict(os.environ, self.env, clear=False), \
+                mock.patch.object(self.server_mod, "SYS_CLASS_NET", self.sysnet), \
+                mock.patch.object(self.server_mod, "NETPLAN_DROPIN",
+                                  os.path.join(self.netplan, "99-jellyby-{iface}.yaml")), \
+                mock.patch.object(self.server_mod, "RESOLV_CONF", self.resolv), \
+                mock.patch.object(self.server_mod.subprocess, "run", side_effect=fake_run):
+            out = self.server_mod.network_state_zero3()
+        end1 = {i["name"]: i for i in out["interfaces"]}["end1"]
+        self.assertEqual(end1["method"], "manual")
+
     def test_network_state_dispatches_on_board_marker(self):
         with tempfile.NamedTemporaryFile("w", suffix="-board", delete=False) as bf:
             bf.write("zero3\n")
@@ -469,7 +595,9 @@ class NetapplyZero3Test(unittest.TestCase):
         self.assertIn("end1:", body)
         self.assertIn("dhcp4: true", body)
         mode = stat.S_IMODE(os.stat(dropin).st_mode)
-        self.assertEqual(mode & 0o777, 0o644)
+        # 0600: netplan warns about world-readable YAML; the UI reads the live
+        # method from networkctl, not this file, so root-only is correct.
+        self.assertEqual(mode & 0o777, 0o600)
         with open(self.calls) as f:
             order = f.read().split()
         self.assertEqual(order, ["generate", "apply"], "generate must run before apply")

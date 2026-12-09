@@ -72,6 +72,15 @@ button:focus, a:focus, .field:focus {
 
 .settings { max-width: 860px; }
 .settings h2 { margin: 26px 0 10px; font-size: 20px; color: var(--accent); }
+/* d-pad nav centres the focused control (focusEl -> scrollIntoView block:center);
+   scroll-margin keeps a focused control (esp. Apply network / Reboot / Power)
+   clear of the viewport edges so it is never visually buried or hard to reach. */
+.settings button, .settings a { scroll-margin: 96px 0; }
+/* The network Apply control is the one the remote most needs to reach: make the
+   row span its own line and give the button room so it is an obvious, large,
+   easily-focusable target right under the network fields. */
+#net-actions { margin-top: 14px; }
+#net-actions .btn { font-size: 17px; padding: 12px 22px; }
 
 .app-row {
   display: flex;

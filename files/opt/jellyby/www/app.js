@@ -72,6 +72,21 @@ function focusables() {
   );
 }
 
+// Focus an element AND scroll it fully into view. On the TV/kiosk the settings
+// screen scrolls, so d-pad navigation to controls lower down (Apply network,
+// Reboot, Power off, Back) looked "unreachable" because focus moved off-screen
+// without the viewport following. Centring the focused control keeps every
+// control — especially Apply — visible and reachable with the d-pad.
+function focusEl(el) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  try {
+    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+  } catch (_) {
+    el.scrollIntoView(false);
+  }
+}
+
 function moveFocus(dx, dy) {
   const els = focusables();
   if (!els.length) return;
@@ -98,16 +113,16 @@ function moveFocus(dx, dy) {
       best = el;
     }
   }
-  if (best) { best.focus(); return; }
+  if (best) { focusEl(best); return; }
   // Fallback: geometric search found nothing in this direction (collinear rows,
   // gaps, or an isolated button). Move linearly in DOM order so navigation is
   // predictable and NOTHING is ever unreachable. Vertical = next/prev element;
   // horizontal falls back to vertical too (single-column sections).
-  if (!inList) { els[0].focus(); return; }
+  if (!inList) { focusEl(els[0]); return; }
   const idx = els.indexOf(cur);
   const step = (dy > 0 || dx > 0) ? 1 : -1;
   const next = els[idx + step];
-  if (next) next.focus();
+  if (next) focusEl(next);
 }
 
 function cycleValue(list, current, dir) {

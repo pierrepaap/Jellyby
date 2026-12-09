@@ -155,7 +155,11 @@ PYEOF
       fi
     fi
   } > "$tmp"
-  chmod 644 "$tmp"
+  # 0600: netplan warns "Permissions ... are too open" for world-readable YAML
+  # (it can hold wifi secrets), matching Armbian's own 10-*.yaml at 0600. The
+  # UI no longer needs to read this file — server.py reads the live method from
+  # `networkctl` instead — so root-only is both correct and warning-free.
+  chmod 600 "$tmp"
   if [ "$(id -u)" -eq 0 ]; then
     chown root:root "$tmp"
   fi
