@@ -1,0 +1,20 @@
+{
+  "name": "Jellyby YouTube TV User-Agent",
+  "description": "Presents a smart-TV / console User-Agent to YouTube so www.youtube.com/tv serves the arrow-key navigable leanback (TVHTML5) app instead of the desktop stub. Scoped to youtube.com and googlevideo.com ONLY, so Jellyfin/Emby/the local Jellyby UI keep Chromium's normal UA. Loaded unpacked by the Jellyby kiosk.",
+  "version": "1.0.0",
+  "manifest_version": 3,
+  "permissions": ["declarativeNetRequest"],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.googlevideo.com/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "tv_ua_rules",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  }
+}
