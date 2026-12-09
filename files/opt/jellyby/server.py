@@ -235,6 +235,94 @@ def service_status():
     return status
 
 
+def _resolvectl_dns(iface):
+    """Live DNS servers from systemd-resolved. iface=None -> global/default;
+    otherwise the per-link servers. Returns a list of IPv4 strings (loopback
+    stub addresses filtered by the caller). Empty list if resolvectl is absent
+    or fails (e.g. in unit tests, where it falls back to resolv.conf)."""
+    cmd = ["resolvectl", "dns"]
+    if iface:
+        cmd.append(iface)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    servers = []
+    for line in (r.stdout or "").splitlines():
+        # `resolvectl dns` prints e.g. "Link 2 (end1): 192.168.178.1" or, with
+        # an explicit iface, just "192.168.178.1 fd0b::...". Take the tokens
+        # after any trailing "):" and keep only IPv4 literals.
+        part = line.split("):", 1)[1] if "):" in line else line
+        for tok in part.replace(",", " ").split():
+            try:
+                ip = ipaddress.ip_address(tok)
+            except ValueError:
+                continue
+            if ip.version == 4:
+                servers.append(str(ip))
+    return servers
+
+
+def _networkctl_method(iface):
+    """Live method from systemd-networkd via `networkctl` (media-readable, no
+    root needed). Returns "manual" if the iface has a static IPv4 address,
+    "auto" if its IPv4 address comes from DHCP, or None if networkctl is
+    unavailable / gives no usable answer (caller then falls back).
+    """
+    try:
+        r = subprocess.run(
+            ["networkctl", "--json=short", "status", iface],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not r.stdout:
+        return None
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return None
+    # Addresses carry a ConfigSource: "static", "DHCPv4", "DHCPv6", "foreign"...
+    # Decide from the IPv4 address source (Family 2 = AF_INET).
+    for addr in data.get("Addresses", []):
+        if addr.get("Family") != 2:
+            continue
+        src = (addr.get("ConfigSource") or "").lower()
+        if src == "static":
+            return "manual"
+        if src.startswith("dhcp"):
+            return "auto"
+    return None
+
+
+def _netplan_iface_config(iface):
+    """When no 99-jellyby drop-in exists, report whether some other netplan
+    file configures `iface` statically. Returns (connection_filename, method).
+    method is "manual" if a file sets dhcp4: false (or an explicit address) for
+    this iface, else "auto". Best-effort text scan (no YAML dep); never raises.
+    """
+    netdir = os.path.dirname(NETPLAN_DROPIN)
+    try:
+        names = sorted(n for n in os.listdir(netdir) if n.endswith((".yaml", ".yml")))
+    except OSError:
+        return "", "auto"
+    for fn in names:
+        path = os.path.join(netdir, fn)
+        try:
+            with open(path, "r") as f:
+                body = f.read()
+        except OSError:
+            continue
+        # Cheap relevance check: the file must mention this exact iface.
+        if iface not in body:
+            continue
+        low = body.lower()
+        if ("dhcp4: false" in low or "dhcp4: no" in low) or "addresses:" in low:
+            return fn, "manual"
+    return "", "auto"
+
+
 def network_state_zero3():
     """Read-only network state on zero3 (netplan/systemd-networkd, no
     NetworkManager). Builds the same JSON shape as the nmcli path:
@@ -260,13 +348,33 @@ def network_state_zero3():
                 break
     except Exception:
         pass
-    dns = []
-    try:
-        with open(RESOLV_CONF, "r") as f:
-            dns = [l.split()[1] for l in f
-                   if l.startswith("nameserver ") and len(l.split()) > 1]
-    except OSError:
-        pass
+    # DNS: /etc/resolv.conf on a systemd-resolved box is the STUB resolver
+    # (nameserver 127.0.0.53) — it never shows the real upstream DNS, so the UI
+    # used to display/apply 127.0.0.53 instead of the actual resolver. Ask
+    # systemd-resolved for the live per-link DNS first; fall back to
+    # /etc/resolv.conf but drop loopback stub addresses so a stub-only
+    # resolv.conf yields [] rather than a bogus 127.x value.
+    global_dns = _resolvectl_dns(None)
+
+    def dns_for(name):
+        servers = _resolvectl_dns(name) or global_dns
+        if not servers:
+            try:
+                with open(RESOLV_CONF, "r") as f:
+                    servers = [l.split()[1] for l in f
+                               if l.startswith("nameserver ") and len(l.split()) > 1]
+            except OSError:
+                servers = []
+        out = []
+        for s in servers:
+            try:
+                ip = ipaddress.ip_address(s)
+            except ValueError:
+                continue
+            if ip.is_loopback:
+                continue
+            out.append(s)
+        return out
     for link in links:
         name = link.get("ifname", "")
         if not name or name == "lo":
@@ -285,18 +393,30 @@ def network_state_zero3():
                 iface["address"] = f"{a['local']}/{a.get('prefixlen', '')}"
                 break
         iface["gateway"] = gateway
-        iface["dns"] = dns
+        iface["dns"] = dns_for(name)
+        # method/connection: report whether the live config is static or DHCP.
+        # The netplan YAML is root-only (0600) but jellyby-web runs as the
+        # unprivileged `media` user, so ask systemd-networkd (media-readable)
+        # via `networkctl` which reports the authoritative ConfigSource. Fall
+        # back to our own 0644 drop-in name / a netplan-dir scan only if
+        # networkctl is unavailable (e.g. in unit tests).
+        method = _networkctl_method(name)
         dropin = NETPLAN_DROPIN.format(iface=name)
         if os.path.exists(dropin):
             iface["connection"] = os.path.basename(dropin)
-            try:
-                with open(dropin, "r") as f:
-                    body = f.read()
-                iface["method"] = "auto" if "dhcp4: true" in body else "manual"
-            except OSError:
-                iface["method"] = "manual"
+            if method is None:
+                try:
+                    with open(dropin, "r") as f:
+                        body = f.read()
+                    method = "auto" if "dhcp4: true" in body else "manual"
+                except OSError:
+                    method = "manual"
         else:
-            iface["method"] = "auto"
+            conn, scan_method = _netplan_iface_config(name)
+            iface["connection"] = conn
+            if method is None:
+                method = scan_method
+        iface["method"] = method or "auto"
         out["interfaces"].append(iface)
     return out
 
@@ -638,9 +758,23 @@ class Handler(BaseHTTPRequestHandler):
                 args = validate_network(payload)
             except (ValueError, UnicodeDecodeError) as e:
                 return self._json({"error": str(e)}, 400)
+            # On pi4 netapply.sh self-escalates its individual nmcli calls with
+            # `sudo -n` (sudoers scopes those subcommands), so the script itself
+            # may run unprivileged. On zero3 the script WRITES the netplan YAML
+            # into /etc/netplan (root-only) and runs `netplan generate/apply`,
+            # so the WHOLE script must run as root. jellyby-web runs as the
+            # unprivileged `media` user, so prefix the invocation with `sudo -n`
+            # — /etc/sudoers.d/jellyby allows exactly `/opt/jellyby/netapply.sh *`
+            # NOPASSWD (the script strictly re-validates its own argv). Without
+            # this the first file op (`mktemp` in /etc/netplan) fails with
+            # "Permission denied" and apply is broken on zero3.
+            if read_board() == "zero3" and os.geteuid() != 0:
+                cmd = ["/usr/bin/sudo", "-n", NETAPPLY_SH] + args
+            else:
+                cmd = [NETAPPLY_SH] + args  # pi4: nmcli calls self-sudo (sudoers)
             try:
                 r = subprocess.run(
-                    [NETAPPLY_SH] + args,  # its nmcli calls use sudo -n (sudoers)
+                    cmd,
                     capture_output=True, text=True, timeout=60,
                 )
             except Exception as e:

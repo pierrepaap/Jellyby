@@ -14,12 +14,16 @@ reads) — not by probing for installed binaries:
   state; applying runs `sudo /opt/jellyby/netapply.sh`, which may only run
   specific `nmcli` subcommands (see `/etc/sudoers.d/jellyby`).
 - **Radxa ZERO 3E** (`zero3`): no NetworkManager — netplan +
-  systemd-networkd. The card shows state read from `ip -j` / `/sys/class/net` /
-  `/etc/resolv.conf`; applying writes a strictly validated
-  `/etc/netplan/99-jellyby-<iface>.yaml` (checked with `netplan generate`
-  before `netplan apply`; any previous drop-in is backed up to
-  `.bak.<yyyymmdd-hhmmss>`). The whole `netapply.sh` is sudo-allowed because
-  it re-validates its arguments in-script.
+  systemd-networkd. The card shows state read from `ip -j` / `/sys/class/net`,
+  the live resolver from `resolvectl` (not the `127.0.0.53` systemd-resolved
+  stub in `/etc/resolv.conf`), and the DHCP-vs-static method from
+  `networkctl`. Applying writes a strictly validated
+  `/etc/netplan/99-jellyby-<iface>.yaml` (mode `0600`, checked with
+  `netplan generate` before `netplan apply`; any previous drop-in is backed up
+  to `.bak.<yyyymmdd-hhmmss>`). `jellyby-web` runs as the unprivileged `media`
+  user, so on `zero3` it invokes `sudo -n /opt/jellyby/netapply.sh …` — the
+  whole script runs as root (it writes `/etc/netplan`, root-only) and is
+  sudo-allowed because it re-validates its arguments in-script.
 
 Either way the card lets you switch an interface between **DHCP** and
 **static** (address/CIDR, gateway, up to 3 DNS servers) with the remote.
