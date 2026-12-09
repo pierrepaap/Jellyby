@@ -6,11 +6,26 @@
 
 ## Network settings
 
-Settings → Network shows the live NetworkManager state and lets you switch an
-interface between **DHCP** and **static** (address/CIDR, gateway, up to 3 DNS
-servers) with the remote. Input is strictly validated, then applied by
-`sudo /opt/jellyby/netapply.sh`, which may only run specific `nmcli`
-subcommands (see `/etc/sudoers.d/jellyby`).
+Settings → Network works on both boards. The backend is chosen from the board
+marker `/etc/jellyby/board` (written by `setup.sh`, the same file `kiosk.sh`
+reads) — not by probing for installed binaries:
+
+- **Raspberry Pi 4** (`pi4`): NetworkManager. The card shows live `nmcli`
+  state; applying runs `sudo /opt/jellyby/netapply.sh`, which may only run
+  specific `nmcli` subcommands (see `/etc/sudoers.d/jellyby`).
+- **Radxa ZERO 3E** (`zero3`): no NetworkManager — netplan +
+  systemd-networkd. The card shows state read from `ip -j` / `/sys/class/net` /
+  `/etc/resolv.conf`; applying writes a strictly validated
+  `/etc/netplan/99-jellyby-<iface>.yaml` (checked with `netplan generate`
+  before `netplan apply`; any previous drop-in is backed up to
+  `.bak.<yyyymmdd-hhmmss>`). The whole `netapply.sh` is sudo-allowed because
+  it re-validates its arguments in-script.
+
+Either way the card lets you switch an interface between **DHCP** and
+**static** (address/CIDR, gateway, up to 3 DNS servers) with the remote.
+Input is strictly validated server-side, and applying requires the two-step
+**confirm=true** on the Apply button — a wrong static config can drop your
+SSH session.
 
 **Locked out by a bad static config?** From a local console, first find your
 wired interface name, then reset it to DHCP:
@@ -19,6 +34,9 @@ wired interface name, then reset it to DHCP:
 ip -br link            # or: ls /sys/class/net
 sudo /opt/jellyby/netapply.sh <interface> dhcp
 ```
+
+On zero3 that same command is the recovery path, e.g.
+`sudo /opt/jellyby/netapply.sh end1 dhcp`.
 
 The interface name depends on the board and kernel. On the **Raspberry Pi 4**
 it is `eth0`. On the **Radxa ZERO 3E with the vendor (6.1) kernel** the wired
