@@ -209,20 +209,140 @@ class MediaClient:
         res = self._req(f"/Users/{self.user_id}/Items/{item_id}")
         return _norm_item(res)
 
+    def _raw_item(self, item_id):
+        """Full server item incl. MediaSources, for playback-profile decisions."""
+        return self._req(
+            f"/Users/{self.user_id}/Items/{item_id}?Fields=MediaSources")
+
     # ---- play -----------------------------------------------------------
 
-    def resolve_stream(self, item_id):
-        """Direct-play URL for mpv: the original file, no server transcode.
+    # The Radxa ZERO 3E (RK3566) HW decoder (Rockchip MPP via jellyby-mpv
+    # rkmpp-copy) reliably HARDWARE-decodes only 8-bit H.264/HEVC up to 1080p
+    # SDR. On this board the rkmpp-copy path CANNOT copy back 10-bit frames
+    # ("Could not copy back hardware decoded frame") so every 10-bit HEVC file
+    # -- which is most modern HEVC movies/TV -- silently falls to SOFTWARE
+    # decode on the 4x A55 @ 1 GB, i.e. unwatchably slow / stalling playback
+    # (the reported "insanely slow" movies). 4K and HDR make it worse. The fix
+    # is to let the SERVER transcode those sources to 8-bit H.264 <=1080p SDR
+    # (measured: HW-decodes at rkmpp-copy, ~10% CPU) while leaving already
+    # board-friendly sources on the fast zero-cost DIRECT-PLAY path.
+    HWDEC_MAX_WIDTH = 1920
+    HWDEC_MAX_HEIGHT = 1080
+    HWDEC_CODECS = ("h264", "hevc", "h265", "avc", "mpeg4", "vp8")
 
-        Returns (url, start_ticks). The api_key rides in the query string so
+    def _primary_video_stream(self, media_source):
+        for s in (media_source.get("MediaStreams") or []):
+            if s.get("Type") == "Video":
+                return s
+        return {}
+
+    def _board_can_direct_play(self, media_source):
+        """True only if THIS board's HW decoder can handle the source as-is.
+
+        Conservative: anything 10-bit, >1080p, HDR/Dolby Vision, or a codec the
+        MPP decoder does not cover is routed to the server transcoder instead.
+        """
+        v = self._primary_video_stream(media_source)
+        if not v:
+            return False
+        codec = str(v.get("Codec") or "").lower()
+        if codec not in self.HWDEC_CODECS:
+            return False
+        bd = v.get("BitDepth")
+        if bd is not None and int(bd) > 8:
+            return False
+        pix = str(v.get("PixelFormat") or "").lower()
+        if "10" in pix or "12" in pix or "p010" in pix:
+            return False
+        rng = str(v.get("VideoRange") or v.get("VideoRangeType") or "").upper()
+        if rng and rng not in ("SDR", ""):
+            return False  # HDR10 / HLG / Dolby Vision -> transcode to SDR
+        w, h = v.get("Width"), v.get("Height")
+        if w and int(w) > self.HWDEC_MAX_WIDTH:
+            return False
+        if h and int(h) > self.HWDEC_MAX_HEIGHT:
+            return False
+        return True
+
+    def _transcode_url(self, item_id, media_source_id, start_ticks):
+        """Negotiate a server transcode to 8-bit H.264 <=1080p SDR via
+        PlaybackInfo, returning an absolute HLS URL mpv can HW-decode."""
+        profile = {"DeviceProfile": {
+            "MaxStreamingBitrate": 12000000,
+            "MaxStaticBitrate": 12000000,
+            "DirectPlayProfiles": [{
+                "Container": "mp4,mkv,ts", "Type": "Video",
+                "VideoCodec": "h264", "AudioCodec": "aac,ac3,mp3"}],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "VideoCodec": "h264",
+                "AudioCodec": "aac", "Protocol": "hls",
+                "Context": "Streaming", "MaxAudioChannels": "6",
+                "MinSegments": 1, "BreakOnNonKeyFrames": True}],
+            "CodecProfiles": [{
+                "Type": "Video", "Codec": "h264", "Conditions": [
+                    {"Condition": "LessThanEqual",
+                     "Property": "VideoBitDepth", "Value": "8",
+                     "IsRequired": True},
+                    {"Condition": "LessThanEqual", "Property": "Width",
+                     "Value": str(self.HWDEC_MAX_WIDTH), "IsRequired": True},
+                    {"Condition": "LessThanEqual", "Property": "Height",
+                     "Value": str(self.HWDEC_MAX_HEIGHT), "IsRequired": True},
+                    {"Condition": "EqualsAny", "Property": "VideoRangeType",
+                     "Value": "SDR", "IsRequired": False}]}],
+        }}
+        path = (f"/Items/{item_id}/PlaybackInfo?UserId={self.user_id}"
+                f"&StartTimeTicks={start_ticks}&AutoOpenLiveStream=true")
+        if media_source_id:
+            path += f"&MediaSourceId={media_source_id}"
+        res = self._req(path, method="POST", payload=profile)
+        for ms in (res.get("MediaSources") or []):
+            tu = ms.get("TranscodingUrl")
+            if tu:
+                base = f"{self.base}{self._prefix or ''}"
+                return (base + tu) if tu.startswith("/") else tu
+        return None
+
+    def resolve_stream(self, item_id):
+        """Best playable URL for mpv on THIS board.
+
+        Fast path: board-friendly sources (8-bit H.264/HEVC <=1080p SDR) are
+        DIRECT-PLAYED unchanged -- the original file, zero server load, full
+        quality. Sources the RK3566 HW decoder cannot handle (10-bit, >1080p,
+        HDR) are negotiated as a server transcode to 8-bit H.264 <=1080p SDR so
+        mpv HW-decodes them instead of crawling in software. Returns
+        (url, start_ticks). Any api_key/token rides in the query string so
         mpv's plain HTTP GET is authorized; the caller keeps it out of argv.
+        If probing/negotiation fails we fall back to direct-play rather than
+        break playback outright.
         """
         start = 0
+        media_source_id = ""
+        direct = True
         try:
-            it = self.item(item_id)
-            start = int(((it or {}).get("resume") or 0))
+            raw = self._raw_item(item_id)
+            try:
+                start = int(((raw.get("UserData") or {})
+                             .get("PlaybackPositionTicks")) or 0)
+            except (TypeError, ValueError):
+                start = 0
+            sources = raw.get("MediaSources") or []
+            if sources:
+                ms = sources[0]
+                media_source_id = str(ms.get("Id") or "")
+                direct = self._board_can_direct_play(ms)
         except MediaError:
-            pass
+            # Could not inspect the source: keep the historic direct-play
+            # behaviour so we never make a working item worse.
+            direct = True
+
+        if not direct:
+            try:
+                turl = self._transcode_url(item_id, media_source_id, start)
+                if turl:
+                    return turl, start
+            except MediaError:
+                pass  # fall through to direct-play as a last resort
+
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
         try:

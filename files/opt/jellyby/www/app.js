@@ -184,9 +184,9 @@ document.addEventListener("keydown", (e) => {
     } else if (e.key === "Escape") {
       e.preventDefault();
       closeOsk(false);          // Escape cancels
-    } else if (e.key === "F2") {
+    } else if (e.key === "Home" || e.key === "F2") {
       e.preventDefault();
-      goHome();                 // red button = universal HOME, even from OSK
+      goHome();                 // remote HOME (Epson) / red button = universal HOME, even from OSK
     } else if (e.key === " ") {
       e.preventDefault();
       const el = document.activeElement;
@@ -231,8 +231,11 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       setView(state.view === "home" ? "settings" : "home");
       break;
+    case "Home":
     case "F2":
-      // Red colour button = universal HOME. Always return to the tiles screen.
+      // Remote HOME button (Epson projector -> cec root_menu -> KEY_HOME) and
+      // the red colour button (F2) are both the universal HOME: always return
+      // to the tiles screen.
       e.preventDefault();
       goHome();
       break;

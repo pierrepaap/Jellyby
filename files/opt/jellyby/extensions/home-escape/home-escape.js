@@ -24,10 +24,14 @@
   var HOME = "http://127.0.0.1:8901/";
 
   function isHomeKey(e) {
-    // Primary: F2 (red colour button via cec-kbd f2_red -> KEY_F2).
-    // Secondary safety net: Ctrl+Home from a real keyboard.
+    // Primary (Epson projector & any CEC remote with a HOME button): the
+    // remote HOME key. cec-kbd maps the CEC menu/home codes (root_menu 0x09,
+    // contents/top/dvd menu) -> evdev KEY_HOME, which Chromium delivers as a
+    // "Home" keydown. The Epson remote has NO colour buttons, so HOME is the
+    // reliable universal-escape key for it.
+    if (e.key === "Home") return true;
+    // Legacy / colour-button remotes: F2 (red) still works everywhere.
     if (e.key === "F2") return true;
-    if (e.key === "Home" && e.ctrlKey) return true;
     return false;
   }
 
