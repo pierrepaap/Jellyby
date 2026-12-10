@@ -147,6 +147,23 @@ function goBack() {
   if (state.view === "settings") setView("home");
 }
 
+// Universal HOME escape. Bound to the red colour button (cec-kbd f2_red ->
+// KEY_F2) and, as a keyboard safety net, Ctrl+Home. On THIS launcher page it
+// collapses any modal/view straight back to the tiles screen. On any OTHER
+// site in the single kiosk tab the home-escape extension catches the same key
+// and hard-navigates back here. Together they guarantee the user is NEVER
+// stuck: one key always returns to the Jellyby home tiles.
+function goHome() {
+  if (state.oskTarget) closeOsk(false);
+  if (state.editingIndex >= 0) cancelForm();
+  // If somehow we are not on the launcher origin, hard-navigate back.
+  if (location.pathname !== "/" || location.hostname !== "127.0.0.1") {
+    location.href = "http://127.0.0.1:8901/";
+    return;
+  }
+  setView("home");
+}
+
 document.addEventListener("keydown", (e) => {
   if (state.oskTarget) {
     // A physically-attached keyboard (USB, phone-as-keyboard, air-mouse) types
@@ -167,6 +184,9 @@ document.addEventListener("keydown", (e) => {
     } else if (e.key === "Escape") {
       e.preventDefault();
       closeOsk(false);          // Escape cancels
+    } else if (e.key === "F2") {
+      e.preventDefault();
+      goHome();                 // red button = universal HOME, even from OSK
     } else if (e.key === " ") {
       e.preventDefault();
       const el = document.activeElement;
@@ -210,6 +230,11 @@ document.addEventListener("keydown", (e) => {
     case "F10":
       e.preventDefault();
       setView(state.view === "home" ? "settings" : "home");
+      break;
+    case "F2":
+      // Red colour button = universal HOME. Always return to the tiles screen.
+      e.preventDefault();
+      goHome();
       break;
     case " ":
       if (cur && cur.tagName === "A") {
@@ -262,11 +287,21 @@ function renderHome() {
       b.addEventListener("click", () => openMedia(app));
       grid.appendChild(b);
     } else {
+      // Browser tiles navigate the SAME kiosk tab (NOT a new _blank tab).
+      // The kiosk is one shared --kiosk Chromium with no tab UI; a second tab
+      // would trap the user (the CEC remote cannot switch tabs and app.js's
+      // home/back handler does not run on foreign sites). Keeping exactly one
+      // tab means the universal HOME key (red / F2, handled by the home-escape
+      // extension on foreign pages and by goHome() here) can always return to
+      // this launcher. See www/app.js goHome() and extensions/home-escape.
       const a = document.createElement("a");
       a.className = "tile";
       a.href = app.url;
-      a.target = "_blank";
       a.rel = "noopener";
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        location.href = app.url;   // same-tab navigation
+      });
       const span = document.createElement("span");
       span.textContent = app.name;
       a.appendChild(span);
@@ -283,7 +318,8 @@ function renderHome() {
 
 function openMedia(app) {
   if (app.type !== "mpv") {
-    window.open(app.url, "_blank", "noopener");
+    // Same-tab navigation (see renderHome): never open a second tab.
+    location.href = app.url;
     return;
   }
   state.media.app = app;
@@ -496,7 +532,8 @@ async function playItem(it) {
       showToast("Playing in MPV (native HEVC) — the remote exit key returns here");
     } else {
       showToast("MPV failed (" + (res.reason || "resolve") + ") — opening browser", true);
-      window.open(res.url || state.media.app.url, "_blank", "noopener");
+      // Same-tab navigation (see renderHome): never open a second tab.
+      location.href = res.url || state.media.app.url;
     }
   } catch (err) {
     showToast(err.message, true);

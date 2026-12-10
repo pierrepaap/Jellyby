@@ -46,8 +46,27 @@ if [ -d "$EXT_DIR" ]; then
   fi
 fi
 
+# YouTube leanback UA.
+#
+# www.youtube.com/tv is User-Agent gated: with Chromium's desktop UA it returns
+# a ~6 KB stub, with a smart-TV / console UA it returns the full d-pad-navigable
+# leanback (TVHTML5) app. The earlier attempt to rewrite the UA per-site with an
+# MV3 declarativeNetRequest extension FAILED: Chromium 156 rejects a static DNR
+# rule that sets the User-Agent request header ("rules.json: Internal error
+# while parsing rules"), so the whole extension never loaded. User-Agent is a
+# header DNR modifyHeaders cannot set on this build.
+#
+# Jellyfin/Emby are native-mpv tiles (no browser UA involved) and the local
+# Jellyby launcher UI renders fine under this UA, so we set the UA globally
+# here. NOTE: any OTHER browser tile (e.g. the default Plex tile) also inherits
+# this TV UA. Plex web works under a console UA, but if a browser tile ever
+# needs the real desktop UA, give that tile its own launch path instead of
+# relying on this single global flag.
+TV_UA="Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15"
+
 exec "$BIN" \
   "${EXTRA_FLAGS[@]}" \
+  --user-agent="$TV_UA" \
   --kiosk \
   --password-store=basic \
   --disable-breakpad \

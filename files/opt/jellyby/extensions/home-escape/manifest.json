@@ -1,0 +1,16 @@
+{
+  "name": "Jellyby Universal Home Escape",
+  "description": "A content script on every page that catches the dedicated remote HOME key (F2 / red colour button, delivered as keydown F2) and force-navigates the single kiosk tab back to the Jellyby home launcher (http://127.0.0.1:8901/). This guarantees the user can ALWAYS return to the tiles screen from any website, sub-page or hung page in the shared kiosk Chromium. Loaded unpacked by /opt/jellyby/kiosk.sh.",
+  "version": "1.0.0",
+  "manifest_version": 3,
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": ["http://127.0.0.1:8901/*"],
+      "js": ["home-escape.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ]
+}
