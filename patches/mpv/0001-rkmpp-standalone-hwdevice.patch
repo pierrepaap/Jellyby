@@ -1,0 +1,145 @@
+diff --git a/meson.build b/meson.build
+index 7572769..9b4633b 100644
+--- a/meson.build
++++ b/meson.build
+@@ -945,6 +945,16 @@ if features['drm']
+                      'video/out/vo_drm.c')
+ endif
+ 
++# Jellyby/rkmpp: detect ffmpeg-rockchip (exposes AV_HWDEVICE_TYPE_RKMPP) and, if
++# present, build a standalone RKMPP hwdevice creator so hwdec=rkmpp can obtain a
++# device and decode zero-copy to DRM_PRIME. No-op on upstream ffmpeg.
++features += {'rkmpp': cc.has_header_symbol('libavutil/hwcontext.h',
++                                           'AV_HWDEVICE_TYPE_RKMPP',
++                                           dependencies: libavutil)}
++if features['rkmpp']
++    sources += files('video/rkmpp.c')
++endif
++
+ gbm_opt = get_option('gbm').require(
+     features['drm'],
+     error_message: 'drm was not found!'
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 3045af9..81950ba 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -29,6 +29,7 @@
+ #include <libavutil/intreadwrite.h>
+ #include <libavutil/pixdesc.h>
+ 
++#include "config.h"
+ #include "mpv_talloc.h"
+ #include "common/msg.h"
+ #include "options/m_config.h"
+@@ -486,6 +487,30 @@ static AVBufferRef *hwdec_create_dev(struct mp_filter *vd,
+             return av_buffer_ref(hw_ctx->av_device_ref);
+     }
+ 
++#if HAVE_RKMPP
++    // Jellyby/rkmpp fix: ffmpeg-rockchip's rkmpp HEVC/AV1 full decoder outputs
++    // AV_PIX_FMT_DRM_PRIME and wants an AV_HWDEVICE_TYPE_RKMPP device, but no
++    // VO interop registers an RKMPP device (the drmprime VO registers an
++    // AV_HWDEVICE_TYPE_DRM device). In upstream mpv that makes the non-copying
++    // lookup above return NULL -> "Could not create device" -> software
++    // fallback. Mirror the copy path for RKMPP only: create a standalone
++    // RKMPP device via the registered creator. Scoped to RKMPP so no other
++    // hwdec's behaviour changes; the decoder then self-selects DRM_PRIME and
++    // the drmprime VO imports the dmabuf (zero-copy on vo=drm).
++    if (hwdec->lavc_device == AV_HWDEVICE_TYPE_RKMPP) {
++        const struct hwcontext_fns *fns =
++            hwdec_get_hwcontext_fns(hwdec->lavc_device);
++        if (fns && fns->create_dev) {
++            struct hwcontext_create_dev_params params = {
++                .probing = autoprobe,
++            };
++            AVBufferRef *ref = fns->create_dev(vd->global, vd->log, &params);
++            if (ref)
++                return ref;
++        }
++    }
++#endif
++
+     return NULL;
+ }
+ 
+diff --git a/video/hwdec.c b/video/hwdec.c
+index deba518..5516958 100644
+--- a/video/hwdec.c
++++ b/video/hwdec.c
+@@ -130,6 +130,9 @@ static const struct hwcontext_fns *const hwcontext_fns[] = {
+ #endif
+ #if HAVE_VDPAU
+     &hwcontext_fns_vdpau,
++#endif
++#if HAVE_RKMPP
++    &hwcontext_fns_rkmpp,
+ #endif
+     NULL,
+ };
+diff --git a/video/hwdec.h b/video/hwdec.h
+index c83d207..e5ada91 100644
+--- a/video/hwdec.h
++++ b/video/hwdec.h
+@@ -123,5 +123,6 @@ extern const struct hwcontext_fns hwcontext_fns_drmprime;
+ extern const struct hwcontext_fns hwcontext_fns_dxva2;
+ extern const struct hwcontext_fns hwcontext_fns_vaapi;
+ extern const struct hwcontext_fns hwcontext_fns_vdpau;
++extern const struct hwcontext_fns hwcontext_fns_rkmpp;
+ 
+ #endif
+diff --git a/video/rkmpp.c b/video/rkmpp.c
+new file mode 100644
+index 0000000..388ce37
+--- /dev/null
++++ b/video/rkmpp.c
+@@ -0,0 +1,50 @@
++/*
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/*
++ * Jellyby/rkmpp: standalone AV_HWDEVICE_TYPE_RKMPP device creator.
++ *
++ * ffmpeg-rockchip exposes AV_HWDEVICE_TYPE_RKMPP and a full rkmpp HEVC/AV1
++ * decoder that outputs AV_PIX_FMT_DRM_PRIME dmabuf frames. Upstream mpv has no
++ * VO interop that registers an RKMPP device, so the non-copying hwdec=rkmpp
++ * path in vd_lavc.c could not obtain a device and fell back to software. This
++ * registers a create_dev for RKMPP so hwdec_create_dev() can build a standalone
++ * device (same create_standalone_dev pattern as drmprime/cuda/vaapi). The
++ * decoder then outputs DRM_PRIME frames that the drmprime VO imports zero-copy.
++ *
++ * Compiled only when HAVE_RKMPP (i.e. when building against ffmpeg-rockchip,
++ * detected in meson.build via AV_HWDEVICE_TYPE_RKMPP).
++ */
++
++#include <libavutil/hwcontext.h>
++
++#include "hwdec.h"
++
++static struct AVBufferRef *rkmpp_create_standalone(struct mpv_global *global,
++        struct mp_log *log, struct hwcontext_create_dev_params *params)
++{
++    AVBufferRef *ref = NULL;
++    // ffmpeg-rockchip's rkmpp_device_create ignores the device string and
++    // always succeeds; pass NULL for defaults (DMA32 buffers).
++    av_hwdevice_ctx_create(&ref, AV_HWDEVICE_TYPE_RKMPP, NULL, NULL, 0);
++    return ref;
++}
++
++const struct hwcontext_fns hwcontext_fns_rkmpp = {
++    .av_hwdevice_type = AV_HWDEVICE_TYPE_RKMPP,
++    .create_dev = rkmpp_create_standalone,
++};
