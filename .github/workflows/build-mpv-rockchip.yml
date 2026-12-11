@@ -180,6 +180,11 @@ jobs:
           test -x "$PREFIX/bin/ffmpeg" || echo "note: ffmpeg programs disabled (expected)"
 
       # --- 4. mpv 0.40.0 against the private ffmpeg -------------------------
+      - name: Check out Jellyby repo (for the mpv patch)
+        uses: actions/checkout@v4
+        with:
+          path: jellyby-src
+
       - name: Build mpv
         run: |
           set -eux
@@ -187,6 +192,17 @@ jobs:
           git remote add origin "$MPV_REPO"
           git fetch --depth 1 origin "$MPV_SHA"
           git checkout FETCH_HEAD
+          # Jellyby/rkmpp candidate patch: give hwdec=rkmpp a standalone
+          # AV_HWDEVICE_TYPE_RKMPP device so zero-copy 10-bit HEVC decodes to
+          # DRM_PRIME instead of falling back to software. Fail loud if it does
+          # not apply so a stale pin can never silently ship an unpatched deb.
+          PATCH="$GITHUB_WORKSPACE/jellyby-src/patches/mpv/0001-rkmpp-standalone-hwdevice.patch"
+          test -f "$PATCH"
+          git apply --check "$PATCH"
+          git apply "$PATCH"
+          echo "Applied rkmpp standalone-hwdevice patch:"
+          git --no-pager diff --stat
+          test -f video/rkmpp.c
           # Point mpv at our private ffmpeg + libs; rpath $ORIGIN/../lib so the
           # installed binary finds its bundled libs with no LD_LIBRARY_PATH.
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
@@ -208,6 +224,10 @@ jobs:
             -Dc_link_args="-Wl,-rpath,\$ORIGIN/../lib -L$PREFIX/lib"
           # mpv.conf uses gpu-context=x11egl on the board, so egl-x11 must be in
           ninja -C /tmp/mpv-build
+          # Hard gate: the rkmpp feature MUST have been detected and the
+          # standalone-device creator compiled in, else this candidate deb is
+          # just unpatched stock mpv. Fail the build rather than ship that.
+          grep -q '#define HAVE_RKMPP 1' /tmp/mpv-build/config.h
           ninja -C /tmp/mpv-build install
           ls -l "$PREFIX/bin/mpv" "$PREFIX/lib"/libmpv.so* || true
 
@@ -263,7 +283,7 @@ jobs:
       - name: Package jellyby-mpv .deb
         run: |
           set -eux
-          VERSION="0.40.0+rkmpp$(date -u +%Y%m%d)"
+          VERSION="0.40.0+rkmppzc$(date -u +%Y%m%d)"
           echo "DEB_VERSION=$VERSION" >> "$GITHUB_ENV"
           ARCH=arm64
           PKGDIR=pkgroot
