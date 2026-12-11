@@ -15,7 +15,9 @@
 #define CEC_FD 100
 #define UI_FD 200
 static struct cec_msg rxq[32];
+static long rx_off[32];      /* simulated CLOCK_MONOTONIC offset per msg (ms) */
 static int rxn, rxi, polls, claimed, event_pending = 1;
+static long sim_now_ms = 100000;  /* fake monotonic clock for the sim */
 static struct cec_log_addrs cur_la;
 static char tx_log[2048];  /* "40 90 00|4f 82 10 00|..." */
 static char key_log[1024]; /* "28+ 28- 29+ ..." */
@@ -27,6 +29,11 @@ static void rx(const char *hex) {
   unsigned v; int n = 0;
   for (const char *p = hex; sscanf(p, "%x%n", &v, &n) == 1; p += n)
     m->msg[m->len++] = (uint8_t)v;
+  rx_off[rxn - 1] = 0;
+}
+static void rx_at(const char *hex, long off_ms) {
+  rx(hex);
+  rx_off[rxn - 1] = off_ms;
 }
 static void expect(const char *what, const char *log, const char *needle) {
   if (!strstr(log, needle)) {
@@ -46,6 +53,15 @@ int open(const char *path, int flags, ...) {
   return -1;
 }
 int close(int fd) { (void)fd; return 0; }
+int clock_gettime(clockid_t clk, struct timespec *tp) {
+  if (clk == CLOCK_MONOTONIC) {
+    tp->tv_sec = sim_now_ms / 1000;
+    tp->tv_nsec = (sim_now_ms % 1000) * 1000000L;
+    return 0;
+  }
+  errno = EINVAL;
+  return -1;
+}
 ssize_t write(int fd, const void *buf, size_t n) {
   const struct input_event *e = buf;
   if (fd == UI_FD && e->type == EV_KEY) {
@@ -82,7 +98,7 @@ int ioctl(int fd, unsigned long req, ...) {
     }
     errno = EAGAIN; return -1;
   case CEC_RECEIVE:
-    if (rxi < rxn) { *(struct cec_msg *)arg = rxq[rxi++]; return 0; }
+    if (rxi < rxn) { *(struct cec_msg *)arg = rxq[rxi]; sim_now_ms = 100000 + rx_off[rxi]; rxi++; return 0; }
     errno = EAGAIN; return -1;
   case CEC_TRANSMIT: {
     struct cec_msg *m = arg;
@@ -117,6 +133,16 @@ int main(int argc, char **argv) {
   rx("04 44 0d");       /* exit */
   rx("04 44 25");       /* number5 */
   rx("04 44 77");       /* unmapped */
+  /* home codes (simulated clock drives hold time):
+   *  - short press of root_menu (0x09, 50 ms)  -> tap KEY_HOME as before
+   *  - LONG press of dvd_menu (0x11, 1000 ms)   -> escape script, NO key
+   *  - short press of contents_menu (0x0b, 30 ms) -> tap KEY_HOME again   */
+  rx_at("04 44 09", 0);      /* root_menu pressed at t=100000 */
+  rx_at("04 45", 50);        /* released 50 ms later -> short */
+  rx_at("04 44 11", 100);   /* dvd_menu pressed */
+  rx_at("04 45", 100 + CEC_LONGPRESS_MS + 200);  /* long hold */
+  rx_at("04 44 0b", 200);    /* contents_menu pressed */
+  rx_at("04 45", 230);      /* short */
   char *args[] = {"cec-kbd", argv[1], NULL};
   int rc = cec_kbd_main(2, args);
 
@@ -133,6 +159,15 @@ int main(int argc, char **argv) {
   expect("select -> enter", key_log, "28+ 28- ");
   expect("exit -> backspace", key_log, "14+ 14- ");
   expect("number5 -> 5", key_log, "6+ 6- ");
+  expect("short root_menu -> home tap", key_log, "102+ 102- ");
+  expect("short contents_menu -> home tap (2nd)", key_log, "102+ 102- 102+ 102- ");
+  /* the long dvd_menu press must NOT have injected a key: exactly two home
+   * taps total (the two short presses), no third one. */
+  {
+    const char *third = strstr(key_log, "102+ 102- 102+ 102- 102+");
+    if (third) { fprintf(stderr, "FAIL: long press injected a key: '%s'\n", key_log); failures++; }
+    else fprintf(stderr, "ok: long press injected no key\n");
+  }
   if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
   fprintf(stderr, "cec-kbd simulation: all checks passed\n");
   return 0;

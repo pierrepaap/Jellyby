@@ -4,6 +4,7 @@ const state = {
   apps: [],
   view: "home",
   editingIndex: -1,
+  playOverlay: false,
   form: { name: "", url: "", type: "browser", server: "url", item: "", username: "", password: "" },
   players: {},
   oskTarget: null,
@@ -53,6 +54,7 @@ function showToast(msg, isError) {
 
 function navRoot() {
   if (state.oskTarget) return $("#osk");
+  if (state.playOverlay) return $("#play-overlay .play-box");
   if (state.view === "media") return $("#view-media .nav-scope");
   if (state.view === "settings") {
     // While the edit form is open it is a modal: trap focus inside it so the
@@ -136,6 +138,10 @@ function goBack() {
     closeOsk(false);
     return;
   }
+  if (state.playOverlay) {
+    hidePlayOverlay();
+    return;
+  }
   if (state.editingIndex >= 0) {
     cancelForm();
     return;
@@ -155,6 +161,7 @@ function goBack() {
 // stuck: one key always returns to the Jellyby home tiles.
 function goHome() {
   if (state.oskTarget) closeOsk(false);
+  if (state.playOverlay) { hidePlayOverlay(); return; }
   if (state.editingIndex >= 0) cancelForm();
   // If somehow we are not on the launcher origin, hard-navigate back.
   if (location.pathname !== "/" || location.hostname !== "127.0.0.1") {
@@ -187,6 +194,13 @@ document.addEventListener("keydown", (e) => {
     } else if (e.key === "Home" || e.key === "F2") {
       e.preventDefault();
       goHome();                 // remote HOME (Epson) / red button = universal HOME, even from OSK
+    } else if (e.key === "Backspace" || e.key === "Escape") {
+      // While the playback overlay is up, Back/Escape also dismiss it.
+      if (state.playOverlay) {
+        e.preventDefault();
+        hidePlayOverlay();
+        return;
+      }
     } else if (e.key === " ") {
       e.preventDefault();
       const el = document.activeElement;
@@ -534,13 +548,48 @@ async function playItem(it) {
     if (res.mode === "mpv") {
       showToast("Playing in MPV (native HEVC) — the remote exit key returns here");
     } else {
-      showToast("MPV failed (" + (res.reason || "resolve") + ") — opening browser", true);
-      // Same-tab navigation (see renderHome): never open a second tab.
-      location.href = res.url || state.media.app.url;
+      // NON-DEAD-END FALLBACK: never navigate this kiosk tab to the media
+      // server's own web UI (that stranded the user on its login page with
+      // no way back except the CEC home key). Show a Jellyby-owned overlay
+      // with a clear "Back to Home" action and auto-return after 10s.
+      showPlayOverlay(res.reason || "playback failed");
     }
   } catch (err) {
     showToast(err.message, true);
   }
+}
+
+/* ---------- playback fallback overlay (never leave the Jellyby app) ---------- */
+
+const PLAY_OVERLAY_SECONDS = 10;
+
+function showPlayOverlay(reason) {
+  state.playOverlay = true;
+  $("#play-overlay-reason").textContent =
+    "MPV could not play this title (" + reason + "). " +
+    "You are still in Jellyby — press Back to Home (or wait) to return to the tiles.";
+  $("#play-overlay").classList.remove("hidden");
+  $("#play-overlay-count").textContent = String(PLAY_OVERLAY_SECONDS);
+  clearInterval(showPlayOverlay._timer);
+  let left = PLAY_OVERLAY_SECONDS;
+  showPlayOverlay._timer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      hidePlayOverlay();
+      return;
+    }
+    $("#play-overlay-count").textContent = String(left);
+  }, 1000);
+  const btn = $("#btn-play-home");
+  if (btn) btn.focus();
+}
+
+function hidePlayOverlay() {
+  if (!state.playOverlay) return;
+  state.playOverlay = false;
+  clearInterval(showPlayOverlay._timer);
+  $("#play-overlay").classList.add("hidden");
+  setView("home");
 }
 
 function mediaBack() {
@@ -986,6 +1035,7 @@ $("#btn-net-apply").addEventListener("click", (e) => applyNet(e.target));
 $("#btn-reboot").addEventListener("click", (e) => systemAction("reboot", e.target));
 $("#btn-poweroff").addEventListener("click", (e) => systemAction("poweroff", e.target));
 $("#btn-home").addEventListener("click", () => setView("home"));
+$("#btn-play-home").addEventListener("click", () => hidePlayOverlay());
 
 setInterval(() => {
   if (state.view === "settings" && !state.oskTarget) refreshStatus();

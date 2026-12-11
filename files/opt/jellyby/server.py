@@ -192,6 +192,14 @@ def media_client(app):
     players = load_players()
     cred = players.get(app["name"], {})
     c = MediaClient(app["server"], app["url"])
+    # Hand the stored credentials to the client up front so resolve_stream()
+    # can re-authenticate ONCE on a transient stream pre-flight failure
+    # (e.g. a 400 while the token is being rotated), no matter which branch
+    # below produces the working token.
+    user = str(cred.get("username", ""))
+    pw = str(cred.get("password", ""))
+    if user and pw:
+        c.register_credentials(user, pw)
     token = str(cred.get("token", ""))
     uid = str(cred.get("user_id", ""))
     if token and uid:
@@ -201,8 +209,6 @@ def media_client(app):
             return c
         except MediaError:
             c.set_auth("", "")
-    user = str(cred.get("username", ""))
-    pw = str(cred.get("password", ""))
     if not user or not pw:
         raise ValueError(f"no credentials for {app['name']!r} "
                          f"(set username/password in {PLAYERS_PATH} over SSH)")
