@@ -346,11 +346,13 @@ class MediaClient:
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
         err = self._probe_stream(url)
-        if err is not None and self.kind == "jellyfin":
-            # Transient server-side rejections (e.g. a 400 while the stored
-            # token is being rotated) are common; re-authenticate ONCE with a
-            # fresh token and retry the same probe before giving up. The Emby
-            # path keeps the historic single-probe behaviour.
+        if err is not None and self._is_retryable(err):
+            # Transient server-side rejections (a 400/401 while the stored
+            # token is being rotated, or a stale token) are common;
+            # re-authenticate ONCE with a fresh token and retry the same
+            # probe before giving up. Other errors (404 = no such item,
+            # network down) are not fixed by a new token, so they fall through
+            # immediately — same behaviour as before for those cases.
             try:
                 self._reauth_from_credentials()
                 url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
@@ -361,6 +363,13 @@ class MediaClient:
         if err is not None:
             raise MediaError(f"stream not playable: {err}")
         return url, start
+
+    @staticmethod
+    def _is_retryable(err):
+        """True when re-authenticating once could plausibly fix the probe:
+        400/401/403 (token stale or being rotated). 404 / DNS / timeout are
+        not auth problems, so no retry."""
+        return any(s in err for s in ("400", "401", "403"))
 
     def _probe_stream(self, url):
         """GET 1 byte of the stream URL; None on success, error string on

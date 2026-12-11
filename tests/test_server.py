@@ -29,6 +29,9 @@ LIBRARY = {"Id": "lib1", "Name": "Movies", "Type": "CollectionFolder", "IsFolder
 
 class FakeJellyfin(BaseHTTPRequestHandler):
     auth_calls = 0
+    stream_400_once = False   # when set, the first /stream probe answers 400
+    stream_always_400 = False  # when set, every /stream probe answers 400
+    stream_probes = 0
 
     def log_message(self, *a):
         pass
@@ -73,6 +76,13 @@ class FakeJellyfin(BaseHTTPRequestHandler):
         if path in routes:
             return self._out(200, routes[path])
         if path == "/Videos/m1/stream":
+            FakeJellyfin.stream_probes += 1
+            if FakeJellyfin.stream_always_400:
+                return self._out(400, {})
+            if FakeJellyfin.stream_400_once and FakeJellyfin.stream_probes == 1:
+                # simulate a transient 400 (token being rotated): only the
+                # FIRST probe fails; after re-auth the retry must succeed.
+                return self._out(400, {})
             return self._out(200, b"\x00" * 64, "video/x-matroska")
         if path == "/Items/m1/Images/Primary":
             return self._out(200, b"\xff\xd8\xff fake jpeg", "image/jpeg")
@@ -209,6 +219,45 @@ class LauncherTest(unittest.TestCase):
         before = FakeJellyfin.auth_calls
         self.call("/api/media/libraries?" + self.q(app=app))
         self.assertEqual(FakeJellyfin.auth_calls, before, "cached token should be reused")
+
+    def test_play_retries_auth_once_on_transient_400(self):
+        """Stage 2: a transient 400 on the first stream probe must trigger
+        exactly ONE re-auth + retry, after which playback still resolves to
+        mpv (no browser fallback)."""
+        app = "Jellyfin"
+        FakeJellyfin.stream_400_once = True
+        FakeJellyfin.stream_probes = 0
+        auth_before = FakeJellyfin.auth_calls
+        try:
+            code, res = self.call("/api/media/play", {"app": app, "item": "m1"})
+            self.assertEqual((code, res.get("mode")), (200, "mpv"), res)
+            self.assertEqual(FakeJellyfin.stream_probes, 2,
+                             "expected exactly one retry of the stream probe")
+            self.assertEqual(FakeJellyfin.auth_calls, auth_before + 1,
+                             "expected exactly one re-authentication")
+        finally:
+            FakeJellyfin.stream_400_once = False
+
+    def test_play_falls_back_only_after_retry_also_fails(self):
+        """If the retry also fails, the API still answers with the (now
+        in-app) browser-fallback payload — app.js renders it as the Jellyby
+        overlay instead of navigating to the server web UI."""
+        app = "Jellyfin"
+        # Make EVERY stream probe fail with 400 (not just the first), so the
+        # retry also fails and resolve_stream must raise -> browser fallback.
+        FakeJellyfin.stream_400_once = False
+        FakeJellyfin.stream_always_400 = True
+        FakeJellyfin.stream_probes = 0
+        try:
+            code, res = self.call("/api/media/play", {"app": app, "item": "m1"})
+            self.assertEqual(code, 200, res)
+            self.assertEqual(res.get("mode"), "browser")
+            self.assertTrue(res.get("fallback"))
+            self.assertIn("url", res)
+            self.assertEqual(FakeJellyfin.stream_probes, 2,
+                             "probe + exactly one retry before fallback")
+        finally:
+            FakeJellyfin.stream_always_400 = False
 
     def test_unreachable_server_reports_error(self):
         code, res = self.call("/api/media/libraries?" + self.q(app="Broken"))
