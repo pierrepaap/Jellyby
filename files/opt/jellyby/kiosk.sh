@@ -6,15 +6,24 @@
 set -euo pipefail
 
 BIN="$(command -v chromium || command -v chromium-browser)"
+if [ -z "$BIN" ]; then
+  echo "[kiosk] ERROR chromium binary not found (tried chromium, chromium-browser)" >&2
+  exit 2
+fi
 
 # wait for X to be ready instead of relying on Restart=always
-echo "waiting for X display :0 ..."
+echo "[kiosk] waiting for X display :0 ..."
+_xready=0
 for _ in $(seq 1 30); do
   if [ -e /tmp/.X11-unix/X0 ] && xset -display :0 q >/dev/null 2>&1; then
+    _xready=1
     break
   fi
   sleep 1
 done
+if [ "$_xready" -ne 1 ]; then
+  echo "[kiosk] ERROR X did not come up in 30s (/tmp/.X11-unix/X0 missing or xset failed); launching chromium anyway, it will likely fail" >&2
+fi
 
 # Minimal window manager: gives keyboard focus to mpv when it opens on top
 # of the browser and back to the browser when it exits. Without one, X keeps
@@ -56,12 +65,10 @@ fi
 # while parsing rules"), so the whole extension never loaded. User-Agent is a
 # header DNR modifyHeaders cannot set on this build.
 #
-# Jellyfin/Emby are native-mpv tiles (no browser UA involved) and the local
-# Jellyby launcher UI renders fine under this UA, so we set the UA globally
-# here. NOTE: any OTHER browser tile (e.g. the default Plex tile) also inherits
-# this TV UA. Plex web works under a console UA, but if a browser tile ever
-# needs the real desktop UA, give that tile its own launch path instead of
-# relying on this single global flag.
+# Since the ONLY browser tile is YouTube (Jellyfin/Emby are native-mpv tiles)
+# and the local Jellyby launcher UI renders fine under this UA, we set the UA
+# globally here. If a future browser tile needs the real desktop UA, give it its
+# own launch path instead of relying on this flag.
 TV_UA="Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15"
 
 exec "$BIN" \

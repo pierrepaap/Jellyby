@@ -171,6 +171,7 @@ PYEOF
   # that does not generate cleanly.
   $SUDO "$NETPLAN_BIN" generate
   $SUDO "$NETPLAN_BIN" apply
+  echo "[netapply] OK backend=netplan iface=$iface mode=$mode dropin=$dropin"
   echo "applied $mode on $iface (netplan)"
   exit 0
 fi
@@ -210,4 +211,5 @@ fi
 
 $SUDO $NMCLI connection up "$con"
 $SUDO $NMCLI device reapply "$iface" 2>/dev/null || true
+echo "[netapply] OK backend=nmcli iface=$iface mode=$mode connection=$con"
 echo "applied $mode on $iface (connection $con)"

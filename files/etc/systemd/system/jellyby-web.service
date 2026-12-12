@@ -2,12 +2,23 @@
 Description=Jellyby launcher web server
 After=network.target
 
+# Crash-loop visibility (2026-12-12 phase-2 batch 2, audit item #8):
+# allow up to 5 starts per 60s before systemd parks the unit as failed;
+# the transition is logged by systemd itself ("Start request repeated
+# too quickly") and visible via systemctl status / journalctl.
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 [Service]
 Type=simple
 User=media
 Group=media
 # mpv is started from here (play.sh): give it a private runtime dir
 Environment=XDG_RUNTIME_DIR=/run/jellyby-web
+# zero3 only: enable the direct-DRM zero-copy path in play.sh (bare-KMS mpv
+# between kiosk stop/start, restored by play.sh's trap; needs the scoped
+# /etc/sudoers.d/jellyby-drm). On pi4 this env var is simply ignored
+# (play.sh gates on board == zero3). play.sh always logs which path it took.
+Environment=JELLYBY_DIRECT_DRM=1
 RuntimeDirectory=jellyby-web
 RuntimeDirectoryMode=0700
 ExecStart=/usr/bin/python3 /opt/jellyby/server.py

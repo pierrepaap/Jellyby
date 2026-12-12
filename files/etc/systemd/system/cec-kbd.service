@@ -2,6 +2,12 @@
 Description=Jellyby CEC remote to keyboard daemon
 After=jellyby-x.service
 
+# Crash-loop visibility (2026-12-12 phase-2 batch 2, audit item #8):
+# allow up to 5 starts per 60s before systemd parks the unit as failed;
+# the transition is logged by systemd itself ("Start request repeated
+# too quickly") and visible via systemctl status / journalctl.
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/cec-kbd /etc/jellyby/cec-keymap.conf

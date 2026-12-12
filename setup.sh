@@ -158,6 +158,13 @@ chmod 755 /opt/jellyby/kiosk.sh /opt/jellyby/server.py /opt/jellyby/play.sh /opt
 install -m 755 "$FILES/usr/local/bin/readsb-wrapper.sh" /usr/local/bin/readsb-wrapper
 install -m 644 "$FILES/etc/default/readsb" /etc/default/readsb
 install -m 440 "$FILES/etc/sudoers.d/jellyby" /etc/sudoers.d/jellyby
+# zero3 direct-DRM zero-copy path: scoped sudoers so play.sh (running as the
+# unprivileged `media` user) may stop/start exactly the kiosk+X units around
+# bare-DRM mpv playback. Only needed on zero3 (pi4 has no direct-DRM branch);
+# installing it unconditionally is harmless — the unit actions simply exist.
+if [[ -f "$FILES/etc/sudoers.d/jellyby-drm" ]]; then
+  install -m 440 "$FILES/etc/sudoers.d/jellyby-drm" /etc/sudoers.d/jellyby-drm
+fi
 install -d /etc/X11/xorg.conf.d
 install -m 644 "$FILES/etc/X11/xorg.conf.d/99-jellyby.conf" /etc/X11/xorg.conf.d/99-jellyby.conf
 

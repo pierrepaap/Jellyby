@@ -1,0 +1,5 @@
+# Jellyby direct-DRM zero-copy path (zero3 only, gated by JELLYBY_DIRECT_DRM=1).
+# play.sh runs as user `media` (spawned by jellyby-web) and must stop the
+# kiosk+X units around bare-DRM mpv playback, then restore them via its
+# detached trap. Scoped to exactly these four unit actions -- no blanket root.
+media ALL=(root) NOPASSWD: /usr/bin/systemctl stop jellyby-kiosk, /usr/bin/systemctl stop jellyby-x, /usr/bin/systemctl start jellyby-kiosk, /usr/bin/systemctl start jellyby-x
