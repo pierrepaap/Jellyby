@@ -65,6 +65,7 @@ apt-get install -y \
   mpv \
   xserver-xorg xserver-xorg-input-libinput xserver-xorg-video-fbdev \
   x11-xserver-utils openbox \
+  unclutter-xfixes \
   openssh-server sudo \
   git make gcc pkg-config linux-libc-dev \
   v4l-utils \

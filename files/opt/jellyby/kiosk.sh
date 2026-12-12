@@ -32,6 +32,28 @@ if command -v openbox >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x openbox >/dev/
   openbox >/dev/null 2>&1 &
 fi
 
+# Hide the X pointer ALWAYS (remote-only TV kiosk, no mouse attached): without
+# this the X cursor sits parked mid-screen during Chromium/YouTube playback.
+# unclutter-xfixes with --timeout 0 hides immediately and re-hides on any
+# pointer activity; --start-hidden hides it from session start. The pgrep guard
+# makes it idempotent: a kiosk restart never stacks multiple instances. It runs
+# in the kiosk unit's cgroup, so it dies with the session and is relaunched
+# here on the next start (no separate always-on service).
+if command -v unclutter >/dev/null 2>&1; then
+  if pgrep -u "$(id -u)" -x unclutter >/dev/null 2>&1; then
+    echo "[kiosk] cursor-hide: unclutter already running (pid $(pgrep -u "$(id -u)" -x unclutter | tr '\n' ' ')), not stacking" >&2
+  else
+    unclutter --timeout 0 --start-hidden >/dev/null 2>&1 &
+    echo "[kiosk] cursor-hide: unclutter --timeout 0 --start-hidden started (pid $!)" >&2
+  fi
+elif command -v xdotool >/dev/null 2>&1; then
+  # Fallback when unclutter is not installed: park the pointer off-screen.
+  xdotool mousemove 9999 9999
+  echo "[kiosk] cursor-hide: WARN unclutter not found, fallback xdotool mousemove 9999 9999" >&2
+else
+  echo "[kiosk] cursor-hide: WARN neither unclutter nor xdotool installed; X pointer will stay visible" >&2
+fi
+
 # Low-RAM boards (Radxa ZERO 3, 1-2 GB) share memory with mpv: cap renderers.
 EXTRA_FLAGS=()
 if [ "$(cat /etc/jellyby/board 2>/dev/null || true)" = "zero3" ]; then
