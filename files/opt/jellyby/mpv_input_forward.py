@@ -41,7 +41,9 @@ identical to the X11 path:
     DOWN          -> cycle sub            (+ OSD)
     ENTER/KPENTER -> cycle sub-visibility (+ OSD)   [OK toggles subs on/off]
     SPACE         -> cycle pause          (play/pause)
-    LEFT / RIGHT  -> seek -5 / +5
+    LEFT / RIGHT  -> seek -5 / +5          (fine seek, unchanged)
+    SHIFT+LEFT    -> seek -10  (remote REWIND / skip-back transport button)
+    SHIFT+RIGHT   -> seek +30  (remote FAST-FORWARD / skip-fwd transport button)
     HOME          -> quit   <-- the ESCAPE HATCH during playback: mpv exits,
                                 play.sh's restore trap brings back X+kiosk.
     BACKSPACE     -> quit   (projector BACK/EXIT/RETURN all map to backspace)
@@ -87,6 +89,9 @@ EV_KEY = 0x01
 EV_KEY_PRESS = 1
 
 # evdev key codes (verified against the board's linux/input-event-codes.h).
+KEY_LEFTSHIFT = 42
+KEY_RIGHTSHIFT = 54
+SHIFT_KEYS = (KEY_LEFTSHIFT, KEY_RIGHTSHIFT)
 KEY_ESC = 1
 KEY_1 = 2
 KEY_2 = 3
@@ -107,6 +112,15 @@ KEY_UP = 103
 KEY_LEFT = 105
 KEY_RIGHT = 106
 KEY_DOWN = 108
+
+# cec-kbd emits the remote's transport buttons as modifier+arrow pairs
+# (tap_spec: KEY_LEFTSHIFT press, then the arrow press, then releases), so
+# REWIND (0x48) / skip-back (0x4c) arrive as SHIFT+LEFT and FAST-FORWARD (0x49)
+# / skip-fwd (0x4b) as SHIFT+RIGHT. With the shift held we do a real jump
+# instead of the fine +/-5s seek; plain arrows keep the fine seek.
+SEEK_SHIFT_LEFT = -10   # rewind / skip-back
+SEEK_SHIFT_RIGHT = 30   # fast-forward / skip-fwd
+SHIFT_SEEK = {KEY_LEFT: SEEK_SHIFT_LEFT, KEY_RIGHT: SEEK_SHIFT_RIGHT}
 
 # key -> list of mpv IPC command arrays (mirrors input.conf). Each entry is a
 # list of "command" argument arrays sent in order. OSD feedback uses show-text,
@@ -195,6 +209,7 @@ def playback_session(sock_path, evdev_path):
 
     log("playback session: forwarding %s -> mpv IPC %s" % (evdev_path, sock_path))
     buf = b""
+    shift_held = False
     try:
         while True:
             # Poll both the evdev fd (new key events) and the IPC socket (so we
@@ -222,8 +237,25 @@ def playback_session(sock_path, evdev_path):
                 while len(buf) >= EV_SIZE:
                     _, _, etype, ecode, evalue = struct.unpack(EV_FORMAT, buf[:EV_SIZE])
                     buf = buf[EV_SIZE:]
-                    if etype != EV_KEY or evalue != EV_KEY_PRESS:
+                    if etype != EV_KEY:
+                        continue
+                    if ecode in SHIFT_KEYS:
+                        # track the modifier across press/release (ignore autorepeat)
+                        if evalue == EV_KEY_PRESS:
+                            shift_held = True
+                        elif evalue == 0:
+                            shift_held = False
+                        continue
+                    if evalue != EV_KEY_PRESS:
                         continue  # only act on key-press (ignore release/autorepeat)
+                    if ecode in SHIFT_SEEK and shift_held:
+                        seek = SHIFT_SEEK[ecode]
+                        shift_held = False  # consume: one jump per shift+arrow pair
+                        log("key code %d + shift -> seek %+d" % (ecode, seek))
+                        send_ipc(ipc, ["seek", seek])
+                        continue
+                    if ecode not in SHIFT_SEEK:
+                        shift_held = False  # defensive: a stray shift can't wedge
                     cmds = KEYMAP.get(ecode)
                     if not cmds:
                         continue
