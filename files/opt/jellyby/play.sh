@@ -131,6 +131,15 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 # the normal X11 args instead of launching a DRM mpv that would fight X for DRM
 # master (black screen, no log). The restore trap waits on the known child pid
 # (works for both `mpv` and `jellyby-mpv`) and logs every restore step rc.
+# Fixed, predictable mpv IPC socket path for the direct-DRM input forwarder
+# (jellyby-mpv-input.service). On bare DRM-KMS (no X) mpv reads NO /dev/input
+# device on its own, so remote keys would be dead; the forwarder reads the
+# CEC virtual keyboard and drives mpv over this socket (audio/sub cycling AND
+# the HOME/BACK "leave the movie" escape -> mpv quit -> restore trap below).
+# XDG_RUNTIME_DIR is /run/jellyby-web (jellyby-web.service RuntimeDirectory);
+# the forwarder watches exactly this path. (2026-12-13 drm-input fix)
+MPV_IPC_SOCKET="${XDG_RUNTIME_DIR:-/tmp}/mpvsocket"
+
 EXTRA_MPV_ARGS=()
 DIRECT_DRM=0
 if [ "${_board:-}" = "zero3" ] && [ "${JELLYBY_DIRECT_DRM:-0}" = "1" ]; then
@@ -140,7 +149,11 @@ plog "direct-drm: JELLYBY_DIRECT_DRM=${JELLYBY_DIRECT_DRM:-unset} board=${_board
 
 STOPPED=0
 if [ "$DIRECT_DRM" = "1" ]; then
-  EXTRA_MPV_ARGS=(--vo=gpu --gpu-context=drm --gpu-hwdec-interop=drmprime --hwdec=rkmpp)
+  # --input-ipc-server lets jellyby-mpv-input.service forward CEC remote keys
+  # (and the HOME/BACK escape) into this bare-DRM mpv, which has no input
+  # backend of its own. Stale socket from a prior crashed run is removed first.
+  rm -f "$MPV_IPC_SOCKET" 2>/dev/null || true
+  EXTRA_MPV_ARGS=(--vo=gpu --gpu-context=drm --gpu-hwdec-interop=drmprime --hwdec=rkmpp --input-ipc-server="$MPV_IPC_SOCKET")
   if command -v sudo >/dev/null 2>&1; then
     # stop kiosk for the duration of playback so mpv can own DRM master.
     stop_rc=0
@@ -207,6 +220,7 @@ if [ "$STOPPED" = "1" ]; then
   RESTORE_LOG="${XDG_RUNTIME_DIR:-/tmp}/jellyby-play-restore.log"
   nohup sh -c '
     MPV_PID='"$MPV_PID"'
+    MPV_IPC_SOCKET="'"$MPV_IPC_SOCKET"'"
     jlog() {
       if command -v systemd-cat >/dev/null 2>&1; then
         printf "[play] %s\n" "$*" | systemd-cat -t jellyby-play 2>/dev/null || echo "[play] $*" >&2
@@ -217,6 +231,7 @@ if [ "$STOPPED" = "1" ]; then
     jlog "restore: trap armed, waiting for mpv pid $MPV_PID to exit"
     while kill -0 "$MPV_PID" 2>/dev/null; do sleep 2; done
     jlog "restore: mpv pid $MPV_PID exited, restarting jellyby-x"
+    rm -f "$MPV_IPC_SOCKET" 2>/dev/null || true
     sudo -n systemctl start jellyby-x; rc=$?
     jlog "restore: systemctl start jellyby-x rc=$rc"
     sleep 3
