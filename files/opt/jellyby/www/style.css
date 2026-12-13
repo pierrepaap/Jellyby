@@ -62,10 +62,13 @@ main { height: calc(100% - 60px); overflow-y: auto; padding: 0 28px 28px; }
 }
 
 button, a { outline: none; }
+/* Focus ring: NO transform/scale — a scale(1.03) shifts geometry mid-nav and
+   breaks nearest-neighbour scoring. Crisp ring via border + box-shadow +
+   brightness instead (launcher-ux). */
 button:focus, a:focus, .field:focus {
   border-color: var(--accent) !important;
-  box-shadow: 0 0 0 3px rgba(77, 163, 255, 0.45);
-  transform: scale(1.03);
+  box-shadow: 0 0 0 3px rgba(77, 163, 255, 0.55), 0 0 18px rgba(77, 163, 255, 0.35);
+  filter: brightness(1.18);
 }
 
 .hint { color: var(--muted); font-size: 14px; }
@@ -195,15 +198,29 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
 /* media browse (Jellyfin/Emby -> MPV) */
 #media-crumb { padding: 10px 0 0; font-size: 16px; }
 .media-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
+/* Layout A: tile = poster block on top + solid caption strip BELOW (never an
+   overlay on the artwork). Column flex, so the caption sits under the poster. */
 .media-tile {
   position: relative;
-  min-height: 250px;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  min-height: 0;
+  height: auto;
   padding: 0;
   overflow: hidden;
   font-size: 17px;
+  text-align: left;
+  background: var(--panel);
+}
+/* Poster block: fixed aspect ratio; the image fills it, the progress bar
+   pins to its bottom edge, the resume chip to its top-right corner. */
+.media-poster-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  background: #000;
+  flex: 0 0 auto;
 }
 .media-poster {
   position: absolute;
@@ -212,20 +229,53 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   height: 100%;
   object-fit: cover;
 }
-.media-label {
+/* Solid caption strip under the poster: two lines, always legible on a flat
+   background (line 1 = title, line 2 = "YEAR · ★RATING" when present). */
+.media-caption {
   position: relative;
   z-index: 1;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.88));
-  padding: 30px 12px 10px;
-  text-align: left;
+  background: var(--panel);
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 58px;
+}
+.media-label {
   font-weight: 600;
+  font-size: 16px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 .media-tile.resumed .media-label { color: #cfe6ff; }
+.media-meta {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+/* Watched-fraction bar along the bottom edge of the poster. */
+.media-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.18);
+  z-index: 2;
+}
+.media-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
 .media-resume {
   position: absolute;
   top: 10px;
   right: 10px;
-  z-index: 1;
+  z-index: 2;
   font-style: normal;
   font-size: 12px;
   font-weight: 700;
@@ -233,6 +283,12 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   background: var(--accent);
   border-radius: 6px;
   padding: 3px 8px;
+}
+/* Crisper, geometry-stable focus ring for media tiles (no scale). */
+.media-tile:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 4px var(--accent), 0 0 22px rgba(77, 163, 255, 0.6);
+  filter: none;
 }
 
 /* large, couch-readable empty / error state (media view) */
@@ -301,7 +357,8 @@ body.modal-open main { filter: blur(1px) brightness(0.6); pointer-events: none; 
   padding-bottom: 6px;
   scroll-snap-type: x proximity;
 }
-/* In a row, tiles keep a fixed width (grid auto-fill does not apply here). */
+/* In a row, tiles keep a fixed width (grid auto-fill does not apply here).
+   With layout A the poster keeps its 2:3 aspect and the caption flows below. */
 .media-row .media-tile {
   flex: 0 0 190px;
   width: 190px;

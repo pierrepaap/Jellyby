@@ -26,10 +26,28 @@ class MediaError(Exception):
     """Any failure talking to the media server (auth, HTTP, parse)."""
 
 
+ITEM_FIELDS = "SeriesId,ProductionYear,CommunityRating"
+
+
 def _norm_item(it):
     """Normalize a Jellyfin/Emby item to the small JSON the UI needs."""
     tags = it.get("ImageTags") or {}
     ud = it.get("UserData") or {}
+    year = it.get("ProductionYear")
+    try:
+        year = int(year) if year is not None else None
+    except (TypeError, ValueError):
+        year = None
+    rating = it.get("CommunityRating")
+    try:
+        rating = round(float(rating), 1) if rating is not None else None
+    except (TypeError, ValueError):
+        rating = None
+    progress = ud.get("PlayedPercentage")
+    try:
+        progress = float(progress) if progress is not None else None
+    except (TypeError, ValueError):
+        progress = None
     return {
         "id": str(it.get("Id", "")),
         "name": str(it.get("Name", "")),
@@ -39,6 +57,9 @@ def _norm_item(it):
         "series_id": str(it.get("SeriesId", "") or ""),
         "poster": bool(tags.get("Primary")),
         "resume": int(ud.get("PlaybackPositionTicks", 0) or 0),
+        "year": year,
+        "rating": rating,
+        "progress": progress,
     }
 
 
@@ -132,23 +153,24 @@ class MediaClient:
         if parent_type == "Season" and series_id:
             return self._get_items(
                 f"/Shows/{series_id}/Episodes?SeasonId={parent_id}"
-                f"&UserId={uid}&Fields=SeriesId")
+                f"&UserId={uid}&Fields={ITEM_FIELDS}")
         if parent_type == "Series":
-            return self._get_items(f"/Shows/{parent_id}/Seasons?UserId={uid}")
+            return self._get_items(
+                f"/Shows/{parent_id}/Seasons?UserId={uid}&Fields={ITEM_FIELDS}")
         return self._get_items(
             f"/Users/{uid}/Items?ParentId={parent_id}"
-            f"&SortBy=SortName&SortOrder=Ascending&Fields=SeriesId")
+            f"&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}")
 
     def latest(self, limit=1):
         """Most recently added playable items (used when no item is pinned)."""
         return self._get_items(
             f"/Items?UserId={self.user_id}&Recursive=true"
             f"&IncludeItemTypes=Movie,Episode&SortBy=DateCreated"
-            f"&SortOrder=Descending&Limit={limit}")
+            f"&SortOrder=Descending&Limit={limit}&Fields={ITEM_FIELDS}")
 
     def resume(self):
         return self._get_items(
-            f"/Users/{self.user_id}/Items/Resume?Limit=20&Fields=SeriesId")
+            f"/Users/{self.user_id}/Items/Resume?Limit=20&Fields={ITEM_FIELDS}")
 
     def latest_in(self, parent_id, limit=16):
         """Most recently added items inside one library (view).
@@ -158,7 +180,7 @@ class MediaClient:
         """
         res = self._req(
             f"/Users/{self.user_id}/Items/Latest?ParentId={parent_id}"
-            f"&Limit={limit}&Fields=SeriesId&GroupItems=true")
+            f"&Limit={limit}&Fields={ITEM_FIELDS}&GroupItems=true")
         if isinstance(res, list):
             return [_norm_item(i) for i in res
                     if isinstance(i, dict) and i.get("Id")]
@@ -168,7 +190,7 @@ class MediaClient:
         """Next episode to watch for shows already in progress."""
         return self._get_items(
             f"/Shows/NextUp?UserId={self.user_id}&Limit={limit}"
-            f"&Fields=SeriesId")
+            f"&Fields={ITEM_FIELDS}")
 
     def home_sections(self):
         """Native-style home screen: one titled section per content area.
@@ -209,29 +231,194 @@ class MediaClient:
         res = self._req(f"/Users/{self.user_id}/Items/{item_id}")
         return _norm_item(res)
 
+    def _raw_item(self, item_id):
+        """Full server item incl. MediaSources, for playback-profile decisions."""
+        return self._req(
+            f"/Users/{self.user_id}/Items/{item_id}?Fields={ITEM_FIELDS}")
+
     # ---- play -----------------------------------------------------------
 
-    def resolve_stream(self, item_id):
-        """Direct-play URL for mpv: the original file, no server transcode.
+    # The Radxa ZERO 3E (RK3566) HW decoder (Rockchip MPP via jellyby-mpv
+    # rkmpp-copy) reliably HARDWARE-decodes only 8-bit H.264/HEVC up to 1080p
+    # SDR. On this board the rkmpp-copy path CANNOT copy back 10-bit frames
+    # ("Could not copy back hardware decoded frame") so every 10-bit HEVC file
+    # -- which is most modern HEVC movies/TV -- silently falls to SOFTWARE
+    # decode on the 4x A55 @ 1 GB, i.e. unwatchably slow / stalling playback
+    # (the reported "insanely slow" movies). 4K and HDR make it worse. The fix
+    # is to let the SERVER transcode those sources to 8-bit H.264 <=1080p SDR
+    # (measured: HW-decodes at rkmpp-copy, ~10% CPU) while leaving already
+    # board-friendly sources on the fast zero-cost DIRECT-PLAY path.
+    HWDEC_MAX_WIDTH = 1920
+    HWDEC_MAX_HEIGHT = 1080
+    HWDEC_CODECS = ("h264", "hevc", "h265", "avc", "mpeg4", "vp8")
 
-        Returns (url, start_ticks). The api_key rides in the query string so
+    def _primary_video_stream(self, media_source):
+        for s in (media_source.get("MediaStreams") or []):
+            if s.get("Type") == "Video":
+                return s
+        return {}
+
+    def _board_can_direct_play(self, media_source):
+        """True only if THIS board's HW decoder can handle the source as-is.
+
+        Conservative: anything 10-bit, >1080p, HDR/Dolby Vision, or a codec the
+        MPP decoder does not cover is routed to the server transcoder instead.
+        """
+        v = self._primary_video_stream(media_source)
+        if not v:
+            return False
+        codec = str(v.get("Codec") or "").lower()
+        if codec not in self.HWDEC_CODECS:
+            return False
+        bd = v.get("BitDepth")
+        if bd is not None and int(bd) > 8:
+            return False
+        pix = str(v.get("PixelFormat") or "").lower()
+        if "10" in pix or "12" in pix or "p010" in pix:
+            return False
+        rng = str(v.get("VideoRange") or v.get("VideoRangeType") or "").upper()
+        if rng and rng not in ("SDR", ""):
+            return False  # HDR10 / HLG / Dolby Vision -> transcode to SDR
+        w, h = v.get("Width"), v.get("Height")
+        if w and int(w) > self.HWDEC_MAX_WIDTH:
+            return False
+        if h and int(h) > self.HWDEC_MAX_HEIGHT:
+            return False
+        return True
+
+    def _transcode_url(self, item_id, media_source_id, start_ticks):
+        """Negotiate a server transcode to 8-bit H.264 <=1080p SDR via
+        PlaybackInfo, returning an absolute HLS URL mpv can HW-decode."""
+        profile = {"DeviceProfile": {
+            "MaxStreamingBitrate": 12000000,
+            "MaxStaticBitrate": 12000000,
+            "DirectPlayProfiles": [{
+                "Container": "mp4,mkv,ts", "Type": "Video",
+                "VideoCodec": "h264", "AudioCodec": "aac,ac3,mp3"}],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "VideoCodec": "h264",
+                "AudioCodec": "aac", "Protocol": "hls",
+                "Context": "Streaming", "MaxAudioChannels": "6",
+                "MinSegments": 1, "BreakOnNonKeyFrames": True}],
+            "CodecProfiles": [{
+                "Type": "Video", "Codec": "h264", "Conditions": [
+                    {"Condition": "LessThanEqual",
+                     "Property": "VideoBitDepth", "Value": "8",
+                     "IsRequired": True},
+                    {"Condition": "LessThanEqual", "Property": "Width",
+                     "Value": str(self.HWDEC_MAX_WIDTH), "IsRequired": True},
+                    {"Condition": "LessThanEqual", "Property": "Height",
+                     "Value": str(self.HWDEC_MAX_HEIGHT), "IsRequired": True},
+                    {"Condition": "EqualsAny", "Property": "VideoRangeType",
+                     "Value": "SDR", "IsRequired": False}]}],
+        }}
+        path = (f"/Items/{item_id}/PlaybackInfo?UserId={self.user_id}"
+                f"&StartTimeTicks={start_ticks}&AutoOpenLiveStream=true")
+        if media_source_id:
+            path += f"&MediaSourceId={media_source_id}"
+        res = self._req(path, method="POST", payload=profile)
+        for ms in (res.get("MediaSources") or []):
+            tu = ms.get("TranscodingUrl")
+            if tu:
+                base = f"{self.base}{self._prefix or ''}"
+                return (base + tu) if tu.startswith("/") else tu
+        return None
+
+    def resolve_stream(self, item_id):
+        """Best playable URL for mpv on THIS board.
+
+        Fast path: board-friendly sources (8-bit H.264/HEVC <=1080p SDR) are
+        DIRECT-PLAYED unchanged -- the original file, zero server load, full
+        quality. Sources the RK3566 HW decoder cannot handle (10-bit, >1080p,
+        HDR) are negotiated as a server transcode to 8-bit H.264 <=1080p SDR so
+        mpv HW-decodes them instead of crawling in software. Returns
+        (url, start_ticks). Any api_key/token rides in the query string so
         mpv's plain HTTP GET is authorized; the caller keeps it out of argv.
+        If probing/negotiation fails we fall back to direct-play rather than
+        break playback outright.
         """
         start = 0
+        media_source_id = ""
+        direct = True
         try:
-            it = self.item(item_id)
-            start = int(((it or {}).get("resume") or 0))
+            raw = self._raw_item(item_id)
+            try:
+                start = int(((raw.get("UserData") or {})
+                             .get("PlaybackPositionTicks")) or 0)
+            except (TypeError, ValueError):
+                start = 0
+            sources = raw.get("MediaSources") or []
+            if sources:
+                ms = sources[0]
+                media_source_id = str(ms.get("Id") or "")
+                direct = self._board_can_direct_play(ms)
         except MediaError:
-            pass
+            # Could not inspect the source: keep the historic direct-play
+            # behaviour so we never make a working item worse.
+            direct = True
+
+        if not direct:
+            try:
+                turl = self._transcode_url(item_id, media_source_id, start)
+                if turl:
+                    return turl, start
+            except MediaError:
+                pass  # fall through to direct-play as a last resort
+
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
+        err = self._probe_stream(url)
+        if err is not None and self._is_retryable(err):
+            # Transient server-side rejections (a 400/401 while the stored
+            # token is being rotated, or a stale token) are common;
+            # re-authenticate ONCE with a fresh token and retry the same
+            # probe before giving up. Other errors (404 = no such item,
+            # network down) are not fixed by a new token, so they fall through
+            # immediately — same behaviour as before for those cases.
+            try:
+                self._reauth_from_credentials()
+                url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
+                       f"/stream?static=true&api_key={self.token}")
+                err = self._probe_stream(url)
+            except MediaError:
+                pass  # keep the original error for the message below
+        if err is not None:
+            raise MediaError(f"stream not playable: {err}")
+        return url, start
+
+    @staticmethod
+    def _is_retryable(err):
+        """True when re-authenticating once could plausibly fix the probe:
+        400/401/403 (token stale or being rotated). 404 / DNS / timeout are
+        not auth problems, so no retry."""
+        return any(s in err for s in ("400", "401", "403"))
+
+    def _probe_stream(self, url):
+        """GET 1 byte of the stream URL; None on success, error string on
+        failure. Never raises."""
         try:
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 r.read(1)
+            return None
         except Exception as e:  # noqa: BLE001
-            raise MediaError(f"stream not playable: {e}")
-        return url, start
+            return str(e)
+
+    def _reauth_from_credentials(self):
+        """Re-issue the access token using the username/password the caller
+        registered via register_credentials(). Raises MediaError if no
+        credentials are known or the server rejects them."""
+        user = getattr(self, "_cred_user", "")
+        pw = getattr(self, "_cred_pw", "")
+        if not user or not pw:
+            raise MediaError("no credentials to re-authenticate")
+        self.authenticate(user, pw)
+
+    def register_credentials(self, username, password):
+        """Remember username/password so resolve_stream() can re-authenticate
+        once on a transient pre-flight failure. Called by server.py."""
+        self._cred_user = username
+        self._cred_pw = password
 
     def poster(self, item_id, maxwidth=400):
         """Primary image bytes for an item (proxied; token stays server-side)."""

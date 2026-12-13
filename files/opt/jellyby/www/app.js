@@ -10,7 +10,11 @@ const state = {
   confirmAction: null,
   net: { interfaces: [], ifaceIdx: 0, mode: "dhcp", confirm: false, synced: false },
   netForm: { address: "", gateway: "", dns: "" },
-  media: { app: null, stack: [], items: [], sections: null },
+  media: { app: null, stack: [], items: [], sections: null, prevFocus: null },
+  // Last focused element per nav scope (media tiles remember item id + index
+  // in the view's focusable list), so re-renders / view switches restore focus
+  // instead of snapping back to the first tile.
+  focusMem: {},
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -72,14 +76,131 @@ function focusables() {
   );
 }
 
+/* Remember the currently focused element as {id, index} within the active nav
+   scope (id = data-item-id on media tiles). Returns null when focus is not
+   inside the current scope. Used to restore focus after a re-render. */
+function rememberFocus() {
+  const cur = document.activeElement;
+  if (!cur) return null;
+  const els = focusables();
+  const idx = els.indexOf(cur);
+  if (idx < 0) return null;
+  return { id: (cur.dataset && cur.dataset.itemId) || null, index: idx };
+}
+
+/* Focus an element AND scroll it fully into view. On the TV/kiosk the settings
+   screen scrolls, so d-pad navigation to controls lower down (Apply network,
+   Reboot, Power off, Back) looked "unreachable" because focus moved off-screen
+   without the viewport following. Centring the focused control keeps every
+   control — especially Apply — visible and reachable with the d-pad.
+   NOTE: this helper is called from restoreFocus/gridMove/moveFocus — the nav
+   refactor must keep this definition in sync with all call sites. */
+function focusEl(el) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  try {
+    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+  } catch (_) {
+    el.scrollIntoView(false);
+  }
+}
+
+/* Focus the first focusable unless prev (a rememberFocus() snapshot) points at
+   a surviving element: prefer the same item id, else the nearest index. */
+function restoreFocus(prev) {
+  const els = focusables();
+  if (!els.length) return;
+  let target = null;
+  if (prev) {
+    if (prev.id) {
+      target = els.find((el) => el.dataset && el.dataset.itemId === prev.id) || null;
+    }
+    if (!target && typeof prev.index === "number") {
+      target = els[Math.min(prev.index, els.length - 1)] || null;
+    }
+  }
+  focusEl(target || els[0]);
+}
+
+/* True when the active nav scope is the wrapping media grid (deeper library /
+   series levels) rather than the horizontal sectioned rows. Grid navigation
+   gets column tracking + row-edge wrap-around; rows keep geometric nav. */
+function inMediaGrid() {
+  if (state.oskTarget || state.playOverlay || state.view !== "media") return false;
+  const g = $("#media-grid");
+  return !!g && g.classList.contains("media-grid") && !g.classList.contains("media-sectioned");
+}
+
+/* Group the focusable elements of a wrapping grid into visual rows, ordered
+   top-to-bottom and left-to-right within each row. */
+function gridRows(els) {
+  const sorted = [...els].sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return (ra.top - rb.top) || (ra.left - rb.left);
+  });
+  const rows = [];
+  for (const el of sorted) {
+    const r = el.getBoundingClientRect();
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(last.top - r.top) < Math.max(24, last.h / 2)) {
+      last.els.push(el);
+      last.top = (last.top + r.top) / 2;
+      last.h = Math.max(last.h, r.height);
+    } else {
+      rows.push({ top: r.top, h: r.height, els: [el] });
+    }
+  }
+  return rows;
+}
+
+/* Grid-mode directional move. Returns true when focus moved.
+   - Vertical: stay in the same column — pick the target-row element whose
+     centre-x is nearest the current tile's centre-x.
+   - Horizontal: step within the row; at a row edge wrap to the previous
+     row's last tile (left) / next row's first tile (right), same grid only. */
+function gridMove(cur, els, cx, dx, dy) {
+  const rows = gridRows(els);
+  const ri = rows.findIndex((r) => r.els.includes(cur));
+  if (ri < 0) return false;
+  const row = rows[ri];
+  const ci = row.els.indexOf(cur);
+  if (dy !== 0) {
+    const trow = rows[ri + dy];
+    if (!trow || !trow.els.length) return false; // grid edge: fall back to generic
+    let best = null;
+    let bd = Infinity;
+    for (const el of trow.els) {
+      const r = el.getBoundingClientRect();
+      const d = Math.abs(r.left + r.width / 2 - cx);
+      if (d < bd) { bd = d; best = el; }
+    }
+    if (best) { focusEl(best); return true; }
+    return false;
+  }
+  if (dx > 0 && ci < row.els.length - 1) { focusEl(row.els[ci + 1]); return true; }
+  if (dx < 0 && ci > 0) { focusEl(row.els[ci - 1]); return true; }
+  // Row edge: wrap within the same grid (right end -> next row start,
+  // left start -> previous row end).
+  const nrow = rows[ri + dx];
+  if (nrow && nrow.els.length) {
+    focusEl(dx > 0 ? nrow.els[0] : nrow.els[nrow.els.length - 1]);
+    return true;
+  }
+  return false;
+}
+
 function moveFocus(dx, dy) {
   const els = focusables();
   if (!els.length) return;
   const cur = document.activeElement;
   const inList = cur && els.includes(cur);
-  const cr = inList ? cur.getBoundingClientRect() : null;
-  const cx = cr ? cr.left + cr.width / 2 : window.innerWidth / 2;
-  const cy = cr ? cr.top + cr.height / 2 : window.innerHeight / 2;
+  if (!inList) { focusEl(els[0]); return; }
+  const cr = cur.getBoundingClientRect();
+  const cx = cr.left + cr.width / 2;
+  const cy = cr.top + cr.height / 2;
+  if (inMediaGrid() && gridMove(cur, els, cx, dx, dy)) return;
+  // Generic geometric nearest-neighbour (sectioned rows, home, settings).
   let best = null;
   let bestScore = Infinity;
   for (const el of els) {
@@ -98,16 +219,15 @@ function moveFocus(dx, dy) {
       best = el;
     }
   }
-  if (best) { best.focus(); return; }
+  if (best) { focusEl(best); return; }
   // Fallback: geometric search found nothing in this direction (collinear rows,
   // gaps, or an isolated button). Move linearly in DOM order so navigation is
   // predictable and NOTHING is ever unreachable. Vertical = next/prev element;
   // horizontal falls back to vertical too (single-column sections).
-  if (!inList) { els[0].focus(); return; }
   const idx = els.indexOf(cur);
   const step = (dy > 0 || dx > 0) ? 1 : -1;
   const next = els[idx + step];
-  if (next) next.focus();
+  if (next) focusEl(next);
 }
 
 function cycleValue(list, current, dir) {
@@ -210,14 +330,16 @@ document.addEventListener("keydown", (e) => {
 /* ---------- views ---------- */
 
 function setView(view) {
+  // Capture focus before the DOM swap so the new view can restore it.
+  const prev = rememberFocus();
+  if (prev) state.focusMem[state.view] = prev;
   state.view = view;
   $("#view-home").classList.toggle("hidden", view !== "home");
   $("#view-settings").classList.toggle("hidden", view !== "settings");
   $("#view-media").classList.toggle("hidden", view !== "media");
   $("#view-label").textContent = view;
   if (view === "settings") { state.net.synced = false; refreshStatus(); refreshNet(); }
-  const els = focusables();
-  if (els.length) els[0].focus();
+  restoreFocus(state.focusMem[view] || null);
 }
 
 /* ---------- home tiles + launch ---------- */
@@ -292,6 +414,9 @@ function mediaQ() {
 }
 
 async function loadMedia() {
+  // Keep the focus snapshot across the async refresh so renderMedia() can
+  // restore it on the freshly rendered tiles.
+  state.media.prevFocus = rememberFocus() || state.media.prevFocus;
   const grid = $("#media-grid");
   grid.innerHTML = "";
   const p = document.createElement("p");
@@ -381,10 +506,24 @@ function emptyState(err) {
   return box;
 }
 
+/* Caption line 2: "YEAR · ★RATING" — each part only when present, the "·"
+   separator only when both are present; empty string when neither. */
+function metaLine(it) {
+  const parts = [];
+  if (it.year) parts.push(String(it.year));
+  if (it.rating != null) parts.push("★" + it.rating);
+  return parts.join(" · ");
+}
+
 function mediaTile(it) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "media-tile" + (it.resumed ? " resumed" : "");
+  b.dataset.itemId = it.id;
+  // Layout A: poster on top, solid caption strip BELOW the poster (never
+  // overlaid on the artwork) so the title is always fully legible.
+  const pwrap = document.createElement("div");
+  pwrap.className = "media-poster-wrap";
   if (it.poster) {
     const img = document.createElement("img");
     img.className = "media-poster";
@@ -392,19 +531,40 @@ function mediaTile(it) {
     img.alt = "";
     img.src = "/api/media/poster?" + mediaQ() + "&item=" + encodeURIComponent(it.id);
     img.addEventListener("error", () => img.remove());
-    b.appendChild(img);
+    pwrap.appendChild(img);
   }
-  const label = document.createElement("span");
-  label.className = "media-label";
-  label.textContent = (it.resumed ? "▶ " : "") + it.name +
-    (it.series ? " · " + it.series : "");
-  b.appendChild(label);
+  // Progress bar pinned to the bottom edge of the poster.
+  if (!it.isFolder && it.progress != null && it.progress > 0) {
+    const p = document.createElement("div");
+    p.className = "media-progress";
+    const fill = document.createElement("div");
+    fill.className = "media-progress-fill";
+    fill.style.width = Math.max(0, Math.min(100, it.progress)) + "%";
+    p.appendChild(fill);
+    pwrap.appendChild(p);
+  }
+  b.appendChild(pwrap);
   if (!it.isFolder && it.resume > 0) {
     const r = document.createElement("em");
     r.className = "media-resume";
     r.textContent = fmtTicks(it.resume);
     b.appendChild(r);
   }
+  const cap = document.createElement("div");
+  cap.className = "media-caption";
+  const label = document.createElement("span");
+  label.className = "media-label";
+  label.textContent = (it.resumed ? "▶ " : "") + it.name +
+    (it.series ? " · " + it.series : "");
+  cap.appendChild(label);
+  const meta = metaLine(it);
+  if (meta) {
+    const m = document.createElement("span");
+    m.className = "media-meta";
+    m.textContent = meta;
+    cap.appendChild(m);
+  }
+  b.appendChild(cap);
   b.addEventListener("click", () => mediaSelect(it));
   return b;
 }
@@ -421,6 +581,8 @@ function mediaEmpty(grid) {
 }
 
 function renderMedia() {
+  const prev = rememberFocus();
+  if (prev) state.media.prevFocus = prev;
   const grid = $("#media-grid");
   grid.innerHTML = "";
   const sections = state.media.sections;
@@ -443,8 +605,7 @@ function renderMedia() {
       wrap.appendChild(row);
       grid.appendChild(wrap);
     }
-    const els = focusables();
-    if (els.length) els[0].focus();
+    restoreFocus(state.media.prevFocus);
     return;
   }
   // Deeper levels (inside a library / series): the classic wrapping grid.
@@ -452,8 +613,7 @@ function renderMedia() {
   grid.classList.remove("media-sectioned");
   if (!state.media.items.length) { mediaEmpty(grid); return; }
   for (const it of state.media.items) grid.appendChild(mediaTile(it));
-  const els = focusables();
-  if (els.length) els[0].focus();
+  restoreFocus(state.media.prevFocus);
 }
 
 function mediaSelect(it) {
