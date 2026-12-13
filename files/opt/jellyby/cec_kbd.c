@@ -274,14 +274,37 @@ static long press_hold_ms(void) {
   return ms < 0 ? 0 : ms;
 }
 
+/* emit() failure logging: if the uinput device is gone/wedged, keys silently
+ * drop and the remote looks dead. Log the errno, throttled (at most one line
+ * per 5 s) so a wedged device cannot flood the journal. The success path
+ * is byte-for-byte unchanged. (2026-12-12 phase-2 batch 2, audit item #7) */
+static struct timespec g_emit_err_ts;
+static bool g_emit_err_seen;
+
 static void emit(uint16_t type, uint16_t code, int32_t value) {
   struct input_event ev;
   memset(&ev, 0, sizeof ev);
   ev.type = type;
   ev.code = code;
   ev.value = value;
-  if (write(g_uinput, &ev, sizeof ev) < 0) {
-    /* best effort */
+  ssize_t n = write(g_uinput, &ev, sizeof ev);
+  if (n < 0 || n != (ssize_t)sizeof ev) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long delta_ms = g_emit_err_seen
+      ? (now.tv_sec - g_emit_err_ts.tv_sec) * 1000L +
+        (now.tv_nsec - g_emit_err_ts.tv_nsec) / 1000000L
+      : 5000L; /* first failure always logs */
+    if (delta_ms >= 5000) {
+      g_emit_err_seen = true;
+      g_emit_err_ts = now;
+      fprintf(stderr,
+              "cec-kbd: uinput write %s (fd=%d type=%u code=%u value=%d wrote=%zd of %zu)%s%s\n",
+              n < 0 ? "failed" : "short",
+              g_uinput, type, code, value, n, sizeof ev,
+              n < 0 ? ": " : "",
+              n < 0 ? strerror(errno) : "");
+    }
   }
 }
 
@@ -521,8 +544,12 @@ static void handle_msg(struct adapter *a, const struct cec_msg *m) {
       fprintf(stderr, "cec-kbd: long press (%ld ms) on home key 0x%02x -> escape\n",
               hold, g_press_code);
       /* Detached: the escape script restarts services and must not block
-       * the CEC receive loop. No key is injected for a long press. */
-      system(CEC_LONGPRESS_CMD);
+       * the CEC receive loop. No key is injected for a long press.
+       * (2026-12-12 phase-2 batch 2, audit item #6b) the system() return
+       * code is now logged: a missing/failed escape script must not be
+       * silent. The >= CEC_LONGPRESS_MS branch and timing are unchanged. */
+      int rc = system(CEC_LONGPRESS_CMD);
+      fprintf(stderr, "cec-kbd: longpress cmd rc=%d\n", rc);
       return;
     }
     fprintf(stderr, "cec-kbd: short press (%ld ms) on home key 0x%02x -> %s\n",

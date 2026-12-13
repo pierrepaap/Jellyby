@@ -96,6 +96,12 @@ STATIC_TYPES = {
 }
 
 
+def log(level, msg):
+    """Journal-friendly tagged log line (component [web]); stderr -> journald."""
+    sys.stderr.write(f"[web] {level} {msg}\n")
+    sys.stderr.flush()
+
+
 def load_apps():
     """Load apps.json, normalising legacy {name,url} entries to typed ones."""
     try:
@@ -103,8 +109,8 @@ def load_apps():
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("apps"), list):
             return {"apps": [normalize_app(a) for a in data["apps"]]}
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as e:
+        log("WARN", f"load_apps failed: {e!r} (using empty app list)")
     return {"apps": []}
 
 
@@ -166,8 +172,8 @@ def load_players():
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("players"), dict):
             return data["players"]
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as e:
+        log("WARN", f"load_players failed: {e!r} (using empty/default players)")
     return {}
 
 
@@ -218,8 +224,8 @@ def media_client(app):
     players[app["name"]] = cred
     try:
         save_players(players)
-    except OSError:
-        pass  # token stays cached in this process only
+    except OSError as e:
+        log("ERROR", f"save_players failed: {e!r} (token not persisted, lost on restart)")
     return c
 
 
@@ -704,15 +710,19 @@ class Handler(BaseHTTPRequestHandler):
                     [PLAY_SH, name], capture_output=True, text=True, timeout=25,
                 )
             except subprocess.TimeoutExpired:
+                log("WARN", f"play.sh app={name} timed out after 25s -> browser fallback")
                 return self._json({"ok": True, "mode": "browser", "url": app["url"],
                                    "fallback": True, "reason": "timeout"})
             except OSError as e:
+                log("ERROR", f"play.sh app={name} could not run: {e}")
                 return self._json({"error": f"cannot launch player: {e}"}, 500)
             if r.returncode == 0:
                 return self._json({"ok": True, "mode": "mpv"})
+            _reason = (r.stderr or "").strip().splitlines()[-1] if r.stderr else "resolve failed"
+            log("WARN", f"play.sh app={name} rc={r.returncode} -> browser fallback, reason={_reason}")
             return self._json({"ok": True, "mode": "browser", "url": app["url"],
                                "fallback": True,
-                               "reason": (r.stderr or "").strip().splitlines()[-1] if r.stderr else "resolve failed"})
+                               "reason": _reason})
         if path == "/api/media/play":
             try:
                 payload = json.loads(raw.decode("utf-8"))
@@ -751,12 +761,15 @@ class Handler(BaseHTTPRequestHandler):
                         os.unlink(tmp_name)
                     except OSError:
                         pass
+                log("WARN", f"play.sh app={app.get('name')} item={item} failed to run: {e} -> browser fallback")
                 return self._json({"ok": True, "mode": "browser", "url": app["url"],
                                    "fallback": True, "reason": str(e)})
             if r.returncode != 0:
+                _reason = (r.stderr or "").strip().splitlines()[-1] if r.stderr else "play failed"
+                log("WARN", f"play.sh app={app.get('name')} item={item} rc={r.returncode} -> browser fallback, reason={_reason}")
                 return self._json({"ok": True, "mode": "browser", "url": app["url"],
                                    "fallback": True,
-                                   "reason": (r.stderr or "").strip().splitlines()[-1] if r.stderr else "play failed"})
+                                   "reason": _reason})
             return self._json({"ok": True, "mode": "mpv"})
         if path == "/api/network":
             try:
@@ -790,7 +803,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "output": r.stdout.strip()})
         if path in ("/api/system/reboot", "/api/system/poweroff"):
             action = "reboot" if path.endswith("reboot") else "poweroff"
-            subprocess.Popen(["/usr/bin/sudo", "/usr/bin/systemctl", action])
+            # 2026-12-12 phase-2 batch 2 (audit item #5): the old code fired
+            # Popen() and immediately answered {"ok": true} without ever
+            # checking the result — if sudoers denied the call (or systemctl
+            # failed) the UI showed "Rebooting..." while nothing happened.
+            # Now run it synchronously with a short timeout and capture
+            # output; on failure answer HTTP 500 with the reason and log
+            # [web] ERROR to the journal. On success keep the old behaviour.
+            try:
+                r = subprocess.run(
+                    ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", action],
+                    capture_output=True, text=True, timeout=30,
+                )
+            except Exception as e:
+                sys.stderr.write(f"[web] ERROR {action} failed to run: {e}\n")
+                sys.stderr.flush()
+                return self._json({"error": f"{action} failed: {e}"}, 500)
+            if r.returncode != 0:
+                detail = (r.stderr or r.stdout or "").strip()
+                sys.stderr.write(
+                    f"[web] ERROR {action} failed rc={r.returncode} stderr={detail}\n")
+                sys.stderr.flush()
+                return self._json(
+                    {"error": f"{action} failed (rc={r.returncode}): {detail}"}, 500)
+            sys.stderr.write(f"[web] {action} accepted rc=0\n")
+            sys.stderr.flush()
             return self._json({"ok": True, "action": action})
         return self._json({"error": "not found"}, 404)
 

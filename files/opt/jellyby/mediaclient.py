@@ -13,10 +13,27 @@ Playback progress is NOT reported back to the server in v1 (TODO:
 POST /Sessions/Playing{,/Progress,/Stopped} so "resume" syncs everywhere).
 """
 import json
+import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TIMEOUT = 10
+
+
+def _redacted_path(url):
+    """Request path only (query string / api_key stripped) for log/error text."""
+    try:
+        p = urllib.parse.urlsplit(url)
+        return p.path or url
+    except Exception:
+        return url
+
+
+def _log(level, msg):
+    """Tagged log line ([mediaclient]); stderr -> journald via the caller."""
+    sys.stderr.write(f"[mediaclient] {level} {msg}\n")
+    sys.stderr.flush()
 CLIENT_HDR = ('MediaBrowser Client="Jellyby", Device="jellyby-pi", '
               'DeviceId="jellyby-pi-439574", Version="1.0"')
 PLAYABLE_TYPES = ("Movie", "Episode", "Video", "MusicVideo", "Audio")
@@ -90,10 +107,11 @@ class MediaClient:
                 last_err = e
                 # 401/403 = auth problem: no point trying other prefixes
                 if e.code in (401, 403):
-                    raise MediaError(f"HTTP {e.code} from {self.kind} server")
+                    raise MediaError(
+                        f"HTTP {e.code} from {self.kind} server on {_redacted_path(self.base + p + path)}")
             except Exception as e:  # noqa: BLE001 - report and try next prefix
                 last_err = e
-        raise MediaError(f"{self.kind} request failed: {last_err}")
+        raise MediaError(f"{self.kind} request failed on {_redacted_path(self.base + (self._prefix or '') + path)}: {last_err}")
 
     def _get_items(self, path):
         res = self._req(path)
@@ -340,8 +358,9 @@ class MediaClient:
                 turl = self._transcode_url(item_id, media_source_id, start)
                 if turl:
                     return turl, start
-            except MediaError:
-                pass  # fall through to direct-play as a last resort
+                _log("WARN", f"transcode negotiation returned no URL for item={item_id}, trying direct play")
+            except MediaError as e:
+                _log("WARN", f"transcode failed for item={item_id}: {e} — trying direct play")  # fall through to direct-play as a last resort
 
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
@@ -380,6 +399,7 @@ class MediaClient:
                 r.read(1)
             return None
         except Exception as e:  # noqa: BLE001
+            _log("WARN", f"stream probe failed status/error={e!r} path={_redacted_path(url)}")
             return str(e)
 
     def _reauth_from_credentials(self):

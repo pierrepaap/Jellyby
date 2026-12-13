@@ -1,5 +1,15 @@
 "use strict";
 
+// Surface uncaught errors in the kiosk console with the component tag instead of
+// losing them silently (2026-12-12 error-handling batch 3). Console is the only
+// channel a kiosk page has; the overlay stays unaffected on success paths.
+window.addEventListener("error", (e) => {
+  console.error(`[app.js] uncaught: ${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  console.error(`[app.js] unhandled promise rejection: ${e.reason}`);
+});
+
 const state = {
   apps: [],
   view: "home",
@@ -194,13 +204,6 @@ document.addEventListener("keydown", (e) => {
     } else if (e.key === "Home" || e.key === "F2") {
       e.preventDefault();
       goHome();                 // remote HOME (Epson) / red button = universal HOME, even from OSK
-    } else if (e.key === "Backspace" || e.key === "Escape") {
-      // While the playback overlay is up, Back/Escape also dismiss it.
-      if (state.playOverlay) {
-        e.preventDefault();
-        hidePlayOverlay();
-        return;
-      }
     } else if (e.key === " ") {
       e.preventDefault();
       const el = document.activeElement;
@@ -954,7 +957,8 @@ async function refreshStatus() {
       box.appendChild(ver);
     }
   } catch (err) {
-    /* ignore */
+    // Status badges just stay stale; log at debug level instead of silent ignore.
+    console.error(`[app.js] refreshStatus failed: ${err}`);
   }
 }
 
