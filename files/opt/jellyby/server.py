@@ -29,6 +29,7 @@ The API binds to localhost only; the kiosk browser is the only client.
 Python 3 standard library only.
 """
 import ipaddress
+import hashlib
 import json
 import os
 import re
@@ -549,6 +550,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_cacheable(self, code, body, ctype, max_age):
+        """Like _send but browser-cacheable (C2): posters are immutable per
+        item id, so Chromium's HTTP cache can serve repeat renders without
+        re-hitting this server at all. ETag = md5 of the body; a matching
+        If-None-Match gets a bodyless 304. Only used for /api/media/poster."""
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        etag = hashlib.md5(body).hexdigest()
+        if self.headers.get("If-None-Match") == '"' + etag + '"':
+            self.send_response(304)
+            self.send_header("ETag", '"' + etag + '"')
+            self.send_header("Cache-Control", f"public, max-age={max_age}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", f"public, max-age={max_age}")
+        self.send_header("ETag", '"' + etag + '"')
+        self.end_headers()
+        self.wfile.write(body)
+
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj).encode("utf-8"))
 
@@ -641,7 +665,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", item):
                     return self._json({"error": "invalid item"}, 400)
                 data = client.poster(item)
-                return self._send(200, data, "image/jpeg")
+                # C2: browser-cacheable poster (immutable per item id);
+                # 1 h is plenty for a kiosk grid and bounds staleness.
+                return self._send_cacheable(200, data, "image/jpeg", max_age=3600)
         except MediaError as e:
             return self._json({"error": str(e)}, 502)
         return self._json({"error": "not found"}, 404)
