@@ -13,27 +13,10 @@ Playback progress is NOT reported back to the server in v1 (TODO:
 POST /Sessions/Playing{,/Progress,/Stopped} so "resume" syncs everywhere).
 """
 import json
-import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 
 TIMEOUT = 10
-
-
-def _redacted_path(url):
-    """Request path only (query string / api_key stripped) for log/error text."""
-    try:
-        p = urllib.parse.urlsplit(url)
-        return p.path or url
-    except Exception:
-        return url
-
-
-def _log(level, msg):
-    """Tagged log line ([mediaclient]); stderr -> journald via the caller."""
-    sys.stderr.write(f"[mediaclient] {level} {msg}\n")
-    sys.stderr.flush()
 CLIENT_HDR = ('MediaBrowser Client="Jellyby", Device="jellyby-pi", '
               'DeviceId="jellyby-pi-439574", Version="1.0"')
 PLAYABLE_TYPES = ("Movie", "Episode", "Video", "MusicVideo", "Audio")
@@ -43,10 +26,28 @@ class MediaError(Exception):
     """Any failure talking to the media server (auth, HTTP, parse)."""
 
 
+ITEM_FIELDS = "SeriesId,ProductionYear,CommunityRating"
+
+
 def _norm_item(it):
     """Normalize a Jellyfin/Emby item to the small JSON the UI needs."""
     tags = it.get("ImageTags") or {}
     ud = it.get("UserData") or {}
+    year = it.get("ProductionYear")
+    try:
+        year = int(year) if year is not None else None
+    except (TypeError, ValueError):
+        year = None
+    rating = it.get("CommunityRating")
+    try:
+        rating = round(float(rating), 1) if rating is not None else None
+    except (TypeError, ValueError):
+        rating = None
+    progress = ud.get("PlayedPercentage")
+    try:
+        progress = float(progress) if progress is not None else None
+    except (TypeError, ValueError):
+        progress = None
     return {
         "id": str(it.get("Id", "")),
         "name": str(it.get("Name", "")),
@@ -56,6 +57,9 @@ def _norm_item(it):
         "series_id": str(it.get("SeriesId", "") or ""),
         "poster": bool(tags.get("Primary")),
         "resume": int(ud.get("PlaybackPositionTicks", 0) or 0),
+        "year": year,
+        "rating": rating,
+        "progress": progress,
     }
 
 
@@ -107,11 +111,10 @@ class MediaClient:
                 last_err = e
                 # 401/403 = auth problem: no point trying other prefixes
                 if e.code in (401, 403):
-                    raise MediaError(
-                        f"HTTP {e.code} from {self.kind} server on {_redacted_path(self.base + p + path)}")
+                    raise MediaError(f"HTTP {e.code} from {self.kind} server")
             except Exception as e:  # noqa: BLE001 - report and try next prefix
                 last_err = e
-        raise MediaError(f"{self.kind} request failed on {_redacted_path(self.base + (self._prefix or '') + path)}: {last_err}")
+        raise MediaError(f"{self.kind} request failed: {last_err}")
 
     def _get_items(self, path):
         res = self._req(path)
@@ -150,23 +153,24 @@ class MediaClient:
         if parent_type == "Season" and series_id:
             return self._get_items(
                 f"/Shows/{series_id}/Episodes?SeasonId={parent_id}"
-                f"&UserId={uid}&Fields=SeriesId")
+                f"&UserId={uid}&Fields={ITEM_FIELDS}")
         if parent_type == "Series":
-            return self._get_items(f"/Shows/{parent_id}/Seasons?UserId={uid}")
+            return self._get_items(
+                f"/Shows/{parent_id}/Seasons?UserId={uid}&Fields={ITEM_FIELDS}")
         return self._get_items(
             f"/Users/{uid}/Items?ParentId={parent_id}"
-            f"&SortBy=SortName&SortOrder=Ascending&Fields=SeriesId")
+            f"&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}")
 
     def latest(self, limit=1):
         """Most recently added playable items (used when no item is pinned)."""
         return self._get_items(
             f"/Items?UserId={self.user_id}&Recursive=true"
             f"&IncludeItemTypes=Movie,Episode&SortBy=DateCreated"
-            f"&SortOrder=Descending&Limit={limit}")
+            f"&SortOrder=Descending&Limit={limit}&Fields={ITEM_FIELDS}")
 
     def resume(self):
         return self._get_items(
-            f"/Users/{self.user_id}/Items/Resume?Limit=20&Fields=SeriesId")
+            f"/Users/{self.user_id}/Items/Resume?Limit=20&Fields={ITEM_FIELDS}")
 
     def latest_in(self, parent_id, limit=16):
         """Most recently added items inside one library (view).
@@ -176,7 +180,7 @@ class MediaClient:
         """
         res = self._req(
             f"/Users/{self.user_id}/Items/Latest?ParentId={parent_id}"
-            f"&Limit={limit}&Fields=SeriesId&GroupItems=true")
+            f"&Limit={limit}&Fields={ITEM_FIELDS}&GroupItems=true")
         if isinstance(res, list):
             return [_norm_item(i) for i in res
                     if isinstance(i, dict) and i.get("Id")]
@@ -186,7 +190,7 @@ class MediaClient:
         """Next episode to watch for shows already in progress."""
         return self._get_items(
             f"/Shows/NextUp?UserId={self.user_id}&Limit={limit}"
-            f"&Fields=SeriesId")
+            f"&Fields={ITEM_FIELDS}")
 
     def home_sections(self):
         """Native-style home screen: one titled section per content area.
@@ -230,7 +234,7 @@ class MediaClient:
     def _raw_item(self, item_id):
         """Full server item incl. MediaSources, for playback-profile decisions."""
         return self._req(
-            f"/Users/{self.user_id}/Items/{item_id}?Fields=MediaSources")
+            f"/Users/{self.user_id}/Items/{item_id}?Fields={ITEM_FIELDS}")
 
     # ---- play -----------------------------------------------------------
 
@@ -358,9 +362,8 @@ class MediaClient:
                 turl = self._transcode_url(item_id, media_source_id, start)
                 if turl:
                     return turl, start
-                _log("WARN", f"transcode negotiation returned no URL for item={item_id}, trying direct play")
-            except MediaError as e:
-                _log("WARN", f"transcode failed for item={item_id}: {e} — trying direct play")  # fall through to direct-play as a last resort
+            except MediaError:
+                pass  # fall through to direct-play as a last resort
 
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
@@ -399,7 +402,6 @@ class MediaClient:
                 r.read(1)
             return None
         except Exception as e:  # noqa: BLE001
-            _log("WARN", f"stream probe failed status/error={e!r} path={_redacted_path(url)}")
             return str(e)
 
     def _reauth_from_credentials(self):

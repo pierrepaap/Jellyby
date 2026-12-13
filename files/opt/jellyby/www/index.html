@@ -90,7 +90,7 @@
           <button id="net-dns" class="field" type="button"></button>
         </div>
       </div>
-      <div id="net-actions" class="btn-row">
+      <div class="btn-row">
         <button id="btn-net-apply" class="btn danger" type="button">Apply network</button>
       </div>
       <p class="hint">A wrong static config can drop SSH. Apply asks for a second OK. Revert over SSH with: <code>sudo /opt/jellyby/netapply.sh eth0 dhcp</code></p>
@@ -113,23 +113,6 @@
     <div id="osk-target" class="osk-target"></div>
     <div id="osk" class="nav-scope"></div>
     <p class="hint osk-hint">D-pad + OK to pick keys &middot; or just type on a USB / phone keyboard &middot; Enter = done &middot; Esc = cancel</p>
-  </div>
-</div>
-
-<!-- Playback fallback overlay: shown when a title cannot be played natively.
-     Replaces the old behaviour of navigating this kiosk tab to the media
-     server's own web UI (which stranded the user on its login page). The
-     user is never left on a foreign site: OK / Back / Home dismisses back to
-     the Jellyby tiles, and it auto-returns after 10s. -->
-<div id="play-overlay" class="hidden">
-  <div class="play-box nav-scope">
-    <div class="empty-icon">&#9888;&#65039;</div>
-    <div class="empty-title">Couldn't play this item</div>
-    <p class="empty-body" id="play-overlay-reason"></p>
-    <div class="btn-row">
-      <button id="btn-play-home" class="btn primary" type="button">Back to Home</button>
-    </div>
-    <p class="hint">Returning automatically in <span id="play-overlay-count">10</span>s &middot; OK / Back / Home = back now</p>
   </div>
 </div>
 
