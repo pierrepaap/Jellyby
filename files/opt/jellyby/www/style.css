@@ -169,6 +169,29 @@ button:focus, a:focus, .field:focus {
 .osk-key.ok { background: #2b5ea7; }
 .osk-key.cancel { background: #444c59; }
 
+/* playback fallback overlay: Jellyby-owned "couldn't play" screen that keeps
+   the user inside the launcher instead of navigating to the server's web UI */
+#play-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+}
+.play-box {
+  background: var(--panel);
+  padding: 36px 44px;
+  border-radius: 16px;
+  width: min(680px, 92vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.play-box .btn-row { margin-top: 22px; }
+
 #toast {
   position: fixed;
   bottom: 28px;

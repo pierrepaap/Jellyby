@@ -35,9 +35,18 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <linux/cec.h>
 #include <linux/input-event-codes.h>
 #include <linux/uinput.h>
+
+/* Long-press threshold for the HOME menu codes: a press held at least this
+ * long (in ms) on RELEASE runs the escape script instead of tapping KEY_HOME.
+ * Short presses keep the historic behaviour exactly. */
+#define CEC_LONGPRESS_MS 800
+/* Script fired on a long press of a home-menu code (runs detached; it must
+ * never block the CEC loop). */
+#define CEC_LONGPRESS_CMD "/opt/jellyby/escape-home.sh >/dev/null 2>&1 &"
 
 struct key_name {
   const char *name;
@@ -234,6 +243,35 @@ static const char *find_spec(uint8_t code) {
     if (g_map[i].code == code)
       return g_map[i].spec;
   return NULL;
+}
+
+/* Home-menu CEC codes (root_menu and friends) get the press/hold/release
+ * treatment: we timestamp the press and decide on release whether it was a
+ * short tap (normal key) or a long press (escape script). Every other key
+ * keeps the immediate tap. */
+static bool is_home_code(uint8_t code) {
+  switch (code) {
+  case 0x09: /* root_menu */
+  case 0x0b: /* contents_menu */
+  case 0x0c: /* favorite_menu */
+  case 0x10: /* top_menu */
+  case 0x11: /* dvd_menu */
+    return true;
+  default:
+    return false;
+  }
+}
+
+static struct timespec g_press_ts;
+static uint8_t g_press_code;
+static bool g_press_valid;
+
+static long press_hold_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  long ms = (now.tv_sec - g_press_ts.tv_sec) * 1000L +
+            (now.tv_nsec - g_press_ts.tv_nsec) / 1000000L;
+  return ms < 0 ? 0 : ms;
 }
 
 static void emit(uint16_t type, uint16_t code, int32_t value) {
@@ -457,12 +495,41 @@ static void handle_msg(struct adapter *a, const struct cec_msg *m) {
       fprintf(stderr, "cec-kbd: unmapped CEC key 0x%02x\n", code);
       return;
     }
+    if (is_home_code(code)) {
+      /* Home codes: do NOT tap yet — record the press and decide on release
+       * (short = tap as before, long = escape hatch). */
+      clock_gettime(CLOCK_MONOTONIC, &g_press_ts);
+      g_press_code = code;
+      g_press_valid = true;
+      fprintf(stderr, "cec-kbd: CEC home key 0x%02x pressed (hold to escape)\n", code);
+      return;
+    }
     fprintf(stderr, "cec-kbd: CEC key 0x%02x -> %s\n", code, spec);
     tap_spec(spec);
     return;
   }
-  case OP_USER_CONTROL_RELEASED:
+  case OP_USER_CONTROL_RELEASED: {
+    /* Only meaningful for a home code we timestamped on press. */
+    if (!g_press_valid)
+      return;
+    g_press_valid = false;
+    const char *spec = find_spec(g_press_code);
+    if (!spec)
+      return;
+    long hold = press_hold_ms();
+    if (hold >= CEC_LONGPRESS_MS) {
+      fprintf(stderr, "cec-kbd: long press (%ld ms) on home key 0x%02x -> escape\n",
+              hold, g_press_code);
+      /* Detached: the escape script restarts services and must not block
+       * the CEC receive loop. No key is injected for a long press. */
+      system(CEC_LONGPRESS_CMD);
+      return;
+    }
+    fprintf(stderr, "cec-kbd: short press (%ld ms) on home key 0x%02x -> %s\n",
+            hold, g_press_code, spec);
+    tap_spec(spec);
     return;
+  }
   case OP_GIVE_POWER_STATUS: {
     uint8_t d[2] = {OP_REPORT_POWER_STATUS, 0x00 /* on */};
     cec_send(a, from, d, 2);

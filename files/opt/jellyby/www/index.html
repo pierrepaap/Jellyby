@@ -116,6 +116,23 @@
   </div>
 </div>
 
+<!-- Playback fallback overlay: shown when a title cannot be played natively.
+     Replaces the old behaviour of navigating this kiosk tab to the media
+     server's own web UI (which stranded the user on its login page). The
+     user is never left on a foreign site: OK / Back / Home dismisses back to
+     the Jellyby tiles, and it auto-returns after 10s. -->
+<div id="play-overlay" class="hidden">
+  <div class="play-box nav-scope">
+    <div class="empty-icon">&#9888;&#65039;</div>
+    <div class="empty-title">Couldn't play this item</div>
+    <p class="empty-body" id="play-overlay-reason"></p>
+    <div class="btn-row">
+      <button id="btn-play-home" class="btn primary" type="button">Back to Home</button>
+    </div>
+    <p class="hint">Returning automatically in <span id="play-overlay-count">10</span>s &middot; OK / Back / Home = back now</p>
+  </div>
+</div>
+
 <div id="toast" class="hidden"></div>
 <script src="/static/app.js"></script>
 </body>
