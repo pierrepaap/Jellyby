@@ -242,6 +242,11 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   min-height: 58px;
 }
 .media-label {
+  /* FIX-4: the tile is a <button>, so without an explicit colour the title
+     inherited the UA near-black button text — unreadable on the dark caption
+     background (--panel #1a1d24). Set it to the same light grey as the
+     meta line (--muted #9aa3b2) for strong contrast on the dark caption. */
+  color: var(--muted);
   font-weight: 600;
   font-size: 16px;
   line-height: 1.25;
@@ -250,6 +255,8 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+/* Resumed (Continue Watching) tiles keep a distinct, legible tint —
+   light blue, still high-contrast on the dark caption bg. */
 .media-tile.resumed .media-label { color: #cfe6ff; }
 .media-meta {
   color: var(--muted);
