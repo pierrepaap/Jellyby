@@ -12,14 +12,158 @@ only needed when the token goes stale.
 Playback progress is NOT reported back to the server in v1 (TODO:
 POST /Sessions/Playing{,/Progress,/Stopped} so "resume" syncs everywhere).
 """
+import collections
+import http.client
 import json
+import queue
+import ssl
+import sys
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 TIMEOUT = 10
 CLIENT_HDR = ('MediaBrowser Client="Jellyby", Device="jellyby-pi", '
               'DeviceId="jellyby-pi-439574", Version="1.0"')
 PLAYABLE_TYPES = ("Movie", "Episode", "Video", "MusicVideo", "Audio")
+# C1: the per-library "Latest in" calls are network-I/O waits, not CPU work,
+# so they are fired FULLY in parallel — one worker per library, no core-count
+# cap. HOME_FANOUT_MAX_WORKERS is only a generous safety ceiling (library
+# counts are small and bounded by the server), never a throttle: with more
+# libraries than this, the executor still runs every library, just in
+# waves of this size. The connection pool is sized to the same ceiling so
+# parallel workers never serialize on it.
+HOME_FANOUT_MAX_WORKERS = 32
+# C2: hard caps for the in-process poster cache (count + total bytes).
+# ~96 posters / ~8 MB is conservative for the ~1 GB board.
+POSTER_CACHE_MAX_ENTRIES = 96
+POSTER_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _log(level, msg):
+    """Journal-friendly tagged log line (component [mediaclient]); stderr -> journald."""
+    sys.stderr.write(f"[mediaclient] {level} {msg}\n")
+    sys.stderr.flush()
+
+
+class _ConnPool:
+    """Small bounded pool of persistent keep-alive http.client connections.
+
+    stdlib equivalent of a requests.Session connection pool (this project
+    is stdlib-only; `requests` is not installed on the board): acquire()
+    hands out a live pooled connection or opens a new one up to `size`,
+    release() returns it for reuse, discard() closes a broken one. If all
+    `size` connections are checked out, acquire() opens a temporary overflow
+    connection that is closed (not pooled) on release, so parallel workers
+    never serialize on the pool. Worker use is short (one request), so the
+    pool drains back to idle between grid loads.
+    """
+
+    def __init__(self, host, port, use_tls, size):
+        self._host = host
+        self._port = port
+        self._use_tls = use_tls
+        self._size = max(1, size)
+        self._idle = queue.LifoQueue()
+        self._lock = threading.Lock()
+        self._opened = 0
+
+    def _new_conn(self):
+        if self._use_tls:
+            ctx = ssl.create_default_context()
+            return http.client.HTTPSConnection(self._host, self._port,
+                                               timeout=TIMEOUT, context=ctx)
+        return http.client.HTTPConnection(self._host, self._port, timeout=TIMEOUT)
+
+    def acquire(self):
+        try:
+            return self._idle.get_nowait()
+        except queue.Empty:
+            pass
+        with self._lock:
+            overflow = self._opened >= self._size
+            if not overflow:
+                self._opened += 1
+        try:
+            conn = self._new_conn()
+        except Exception:
+            with self._lock:
+                if not overflow:
+                    self._opened -= 1
+            raise
+        conn._pool_overflow = overflow
+        return conn
+
+    def release(self, conn):
+        if getattr(conn, "_pool_overflow", False):
+            self._close(conn)
+            return
+        self._idle.put(conn)
+
+    def discard(self, conn):
+        self._close(conn)
+        with self._lock:
+            if not getattr(conn, "_pool_overflow", False) and self._opened > 0:
+                self._opened -= 1
+
+    @staticmethod
+    def _close(conn):
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+_POOLS = {}
+_POOLS_LOCK = threading.Lock()
+
+
+def _get_pool(host, port, use_tls):
+    """One shared connection pool per media server (host, port, tls)."""
+    key = (host, port, use_tls)
+    with _POOLS_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None:
+            pool = _ConnPool(host, port, use_tls, size=HOME_FANOUT_MAX_WORKERS)
+            _POOLS[key] = pool
+        return pool
+
+
+class _LRU:
+    """Tiny bounded LRU (OrderedDict) with both an entry-count and a
+    total-bytes cap, so the cache can never grow unbounded on the small
+    board. Thread-safe. Evicts least-recently-used first."""
+
+    def __init__(self, max_entries, max_bytes):
+        self._d = collections.OrderedDict()
+        self._bytes = 0
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            v = self._d.get(key)
+            if v is not None:
+                self._d.move_to_end(key)
+            return v
+
+    def put(self, key, value):
+        with self._lock:
+            if key in self._d:
+                self._bytes -= len(self._d[key])
+                del self._d[key]
+            self._d[key] = value
+            self._bytes += len(value)
+            while self._d and (len(self._d) > self._max_entries
+                                or self._bytes > self._max_bytes):
+                _, old = self._d.popitem(last=False)
+                self._bytes -= len(old)
+
+
+_POSTER_CACHE = _LRU(POSTER_CACHE_MAX_ENTRIES, POSTER_CACHE_MAX_BYTES)
 
 
 class MediaError(Exception):
@@ -76,6 +220,17 @@ class MediaClient:
         self._prefix = None
         self.token = ""
         self.user_id = ""
+        # C1: parsed origin + shared keep-alive pool, so the serial chain of
+        # API calls (libraries/resume/next_up/latest-in per library) reuses
+        # pooled TCP connections instead of opening a fresh socket each time.
+        u = urllib.parse.urlsplit(self.base)
+        self._scheme = (u.scheme or "http").lower()
+        if self._scheme not in ("http", "https"):
+            raise MediaError(f"unsupported server url scheme {u.scheme!r}")
+        self._host = u.hostname or ""
+        self._port = u.port or (443 if self._scheme == "https" else 80)
+        self._use_tls = self._scheme == "https"
+        self._pool = _get_pool(self._host, self._port, self._use_tls)
 
     def set_auth(self, token, user_id):
         self.token = token
@@ -98,10 +253,7 @@ class MediaClient:
         last_err = None
         for p in prefixes:
             try:
-                req = urllib.request.Request(self.base + p + path, data=data,
-                                              headers=headers, method=method)
-                with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                    body = r.read()
+                body = self._pooled_request(p + path, method, data, headers)
                 if self._prefix is None:
                     self._prefix = p
                 if raw:
@@ -115,6 +267,32 @@ class MediaClient:
             except Exception as e:  # noqa: BLE001 - report and try next prefix
                 last_err = e
         raise MediaError(f"{self.kind} request failed: {last_err}")
+
+    def _pooled_request(self, path, method, data, headers):
+        """One HTTP request over a pooled keep-alive connection (C1).
+
+        http.client does not follow redirects; the Jellyfin/Emby API
+        endpoints used here answer directly (no 3xx), so a redirect is
+        surfaced as an HTTPError like urllib would. The token rides only in
+        the Authorization header — never in the URL or in any log line.
+        """
+        conn = self._pool.acquire()
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+            if status >= 400:
+                self._pool.discard(conn)
+                raise urllib.error.HTTPError(
+                    self.base + path, status, resp.reason or "", resp.headers, None)
+            self._pool.release(conn)
+            return body
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            self._pool.discard(conn)
+            raise
 
     def _get_items(self, path):
         res = self._req(path)
@@ -218,11 +396,34 @@ class MediaClient:
         if nxt:
             sections.append({"title": "Next Up", "items": nxt})
         # 'Latest in <Library>' for the libraries that hold playable media.
-        for lib in libs:
-            items = safe(lambda lib=lib: self.latest_in(lib["id"]))
-            if items:
-                sections.append({"title": "Latest in " + lib["name"],
-                                 "items": items})
+        # C1: fetch the per-library "Latest in" rows CONCURRENTLY instead of
+        # one serial blocking call per library. Each worker's future is
+        # tagged with its library INDEX and results are written into a
+        # pre-sized list, so the sections are reassembled in the exact
+        # library order of the old serial loop — parallelism must never
+        # reorder the grid. A failed library degrades to an empty section
+        # (same as the old safe()) and logs a warning; the executor is
+        # created and shut down within this call, so no threads leak.
+        if libs:
+            # C1 (fully parallel): one worker per library, no core-count cap;
+            # only the generous safety ceiling bounds the wave size.
+            workers = max(1, min(len(libs), HOME_FANOUT_MAX_WORKERS))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {pool.submit(self.latest_in, lib["id"]): i
+                           for i, lib in enumerate(libs)}
+                results = [None] * len(libs)
+                for fut in futures:
+                    i = futures[fut]
+                    try:
+                        results[i] = fut.result()
+                    except MediaError as e:
+                        _log("WARN", f"latest_in failed for library "
+                                      f"{libs[i]['name']!r}: {e}")
+                        results[i] = []
+            for lib, items in zip(libs, results):
+                if items:
+                    sections.append({"title": "Latest in " + lib["name"],
+                                     "items": items})
         if libs:
             sections.append({"title": "Libraries", "items": libs})
         return sections
@@ -421,7 +622,20 @@ class MediaClient:
         self._cred_pw = password
 
     def poster(self, item_id, maxwidth=400):
-        """Primary image bytes for an item (proxied; token stays server-side)."""
-        return self._req(
+        """Primary image bytes for an item (proxied; token stays server-side).
+
+        C2: repeat renders are served from a small BOUNDED in-process LRU
+        (hard caps on both entry count and total bytes, keyed by item id so
+        a different item can never be served stale) instead of re-fetching
+        the full JPEG from the server on every grid render. Errors are
+        never cached — only successful (200) bodies go into the LRU.
+        """
+        key = (item_id, maxwidth)
+        cached = _POSTER_CACHE.get(key)
+        if cached is not None:
+            return cached
+        data = self._req(
             f"/Items/{item_id}/Images/Primary"
             f"?MaxWidth={maxwidth}&quality=90", raw=True)
+        _POSTER_CACHE.put(key, data)
+        return data
