@@ -19,23 +19,39 @@ import queue
 import ssl
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 TIMEOUT = 10
+# FIX-3 (reliability over raw speed): the full-parallel C1 fan-out proved
+# flaky on the TV — a slow library request that hit the per-connection socket
+# timeout (10 s, shared with the pool) made that section silently come back
+# empty, and a burst of simultaneous opens could drop several at once. The
+# user explicitly asked for a GATE + RETRY, so the fan-out is now BOUNDED and
+# every media request is retried on transient failure before giving up.
 CLIENT_HDR = ('MediaBrowser Client="Jellyby", Device="jellyby-pi", '
               'DeviceId="jellyby-pi-439574", Version="1.0"')
 PLAYABLE_TYPES = ("Movie", "Episode", "Video", "MusicVideo", "Audio")
-# C1: the per-library "Latest in" calls are network-I/O waits, not CPU work,
-# so they are fired FULLY in parallel — one worker per library, no core-count
-# cap. HOME_FANOUT_MAX_WORKERS is only a generous safety ceiling (library
-# counts are small and bounded by the server), never a throttle: with more
-# libraries than this, the executor still runs every library, just in
-# waves of this size. The connection pool is sized to the same ceiling so
-# parallel workers never serialize on it.
-HOME_FANOUT_MAX_WORKERS = 32
+# Gate: worker ceiling for the per-library "Latest in" fan-out. The old C1
+# code fired one worker per library with NO cap (up to 32); the burst could
+# overrun the server / the connection pool and made timeouts likelier. A
+# bounded pool of 6 keeps the board+server comfortable while still cutting
+# the serial chain to ~ceil(N/6) round-trips. The connection pool is sized to
+# >= this ceiling so workers never stall on pool exhaustion.
+HOME_FANOUT_MAX_WORKERS = 6
+# Per-request reliability: each request gets its own (shorter than the pool
+# default) socket timeout and is retried up to RETRY_ATTEMPTS times with a
+# short linear backoff on timeout / connection errors / 5xx. 401/403 are auth
+# problems — never retried here (handled by the existing re-auth path in
+# resolve_stream). A transient slow answer therefore SUCCEEDS on retry
+# instead of silently yielding an empty section.
+REQ_TIMEOUT = 8          # seconds per attempt (socket connect+read)
+RETRY_ATTEMPTS = 3       # total attempts = 1 initial + 2 retries
+RETRY_BACKOFF = 0.4      # seconds; sleeps RETRY_BACKOFF * attempt between tries
+POOL_SIZE = max(HOME_FANOUT_MAX_WORKERS, 8)  # >= worker ceiling + headroom
 # C2: hard caps for the in-process poster cache (count + total bytes).
 # ~96 posters / ~8 MB is conservative for the ~1 GB board.
 POSTER_CACHE_MAX_ENTRIES = 96
@@ -74,8 +90,9 @@ class _ConnPool:
         if self._use_tls:
             ctx = ssl.create_default_context()
             return http.client.HTTPSConnection(self._host, self._port,
-                                               timeout=TIMEOUT, context=ctx)
-        return http.client.HTTPConnection(self._host, self._port, timeout=TIMEOUT)
+                                               timeout=REQ_TIMEOUT, context=ctx)
+        return http.client.HTTPConnection(self._host, self._port,
+                                          timeout=REQ_TIMEOUT)
 
     def acquire(self):
         try:
@@ -121,12 +138,18 @@ _POOLS_LOCK = threading.Lock()
 
 
 def _get_pool(host, port, use_tls):
-    """One shared connection pool per media server (host, port, tls)."""
+    """One shared connection pool per media server (host, port, tls).
+
+    FIX-3: pool sized to POOL_SIZE (>= HOME_FANOUT_MAX_WORKERS) so the
+    bounded parallel fan-out can never fail/stall on pool exhaustion —
+    overflow connections (if ever needed) are closed on release, but with
+    the worker ceiling <= pool size every worker gets a pooled connection.
+    """
     key = (host, port, use_tls)
     with _POOLS_LOCK:
         pool = _POOLS.get(key)
         if pool is None:
-            pool = _ConnPool(host, port, use_tls, size=HOME_FANOUT_MAX_WORKERS)
+            pool = _ConnPool(host, port, use_tls, size=POOL_SIZE)
             _POOLS[key] = pool
         return pool
 
@@ -269,30 +292,48 @@ class MediaClient:
         raise MediaError(f"{self.kind} request failed: {last_err}")
 
     def _pooled_request(self, path, method, data, headers):
-        """One HTTP request over a pooled keep-alive connection (C1).
+        """One HTTP request over a pooled keep-alive connection, with RETRY.
 
-        http.client does not follow redirects; the Jellyfin/Emby API
-        endpoints used here answer directly (no 3xx), so a redirect is
-        surfaced as an HTTPError like urllib would. The token rides only in
-        the Authorization header — never in the URL or in any log line.
+        FIX-3: each attempt runs on a pooled connection whose socket timeout
+        is REQ_TIMEOUT (shorter than the old shared TIMEOUT so one slow
+        answer can't hold a worker for the full 10 s). On a transient failure
+        (socket timeout / connection reset / broken keep-alive / HTTP 5xx)
+        the request is RETRIED up to RETRY_ATTEMPTS total attempts with a
+        short linear backoff, discarding the broken connection each time. Only
+        after the last attempt does it raise. 401/403 are NOT retried here
+        (auth problem, handled by resolve_stream's re-auth path). http.client
+        does not follow redirects; the Jellyfin/Emby API endpoints used here
+        answer directly (no 3xx), so a redirect surfaces as an HTTPError like
+        urllib would. The token rides only in the Authorization header — never
+        in the URL or in any log line.
         """
-        conn = self._pool.acquire()
-        try:
-            conn.request(method, path, body=data, headers=headers)
-            resp = conn.getresponse()
-            body = resp.read()
-            status = resp.status
-            if status >= 400:
+        last_err = None
+        for attempt in range(1, RETRY_ATTEMPTS + 1):
+            conn = self._pool.acquire()
+            try:
+                conn.request(method, path, body=data, headers=headers)
+                resp = conn.getresponse()
+                body = resp.read()
+                status = resp.status
+                if status >= 400:
+                    self._pool.discard(conn)
+                    err = urllib.error.HTTPError(
+                        self.base + path, status, resp.reason or "",
+                        resp.headers, None)
+                    if status in (401, 403) or status < 500:
+                        raise err  # client error: retry won't help
+                    last_err = err  # 5xx: retryable
+                else:
+                    self._pool.release(conn)
+                    return body
+            except urllib.error.HTTPError:
+                raise
+            except Exception as e:  # timeout / reset / broken keep-alive
                 self._pool.discard(conn)
-                raise urllib.error.HTTPError(
-                    self.base + path, status, resp.reason or "", resp.headers, None)
-            self._pool.release(conn)
-            return body
-        except urllib.error.HTTPError:
-            raise
-        except Exception:
-            self._pool.discard(conn)
-            raise
+                last_err = e
+            if attempt < RETRY_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF * attempt)
+        raise last_err if last_err is not None else MediaError("request failed")
 
     def _get_items(self, path):
         res = self._req(path)
@@ -380,19 +421,23 @@ class MediaClient:
         caller. Failures in any one query degrade to an empty list so a single
         slow/unsupported endpoint never blanks the whole screen.
         """
-        def safe(fn):
+        def safe(fn, label="query"):
             try:
                 return fn()
-            except MediaError:
+            except MediaError as e:
+                _log("WARN", f"{label} failed after retries: {e}")
+                return []
+            except Exception as e:  # noqa: BLE001 - never blank silently
+                _log("WARN", f"{label} failed after retries: {e!r}")
                 return []
 
-        libs = safe(self.libraries)
+        libs = safe(self.libraries, "libraries")
         sections = []
-        resume = [it for it in safe(self.resume)
+        resume = [it for it in safe(self.resume, "resume")
                   if not it["isFolder"] and it["resume"] > 0]
         if resume:
             sections.append({"title": "Continue Watching", "items": resume})
-        nxt = safe(self.next_up)
+        nxt = safe(self.next_up, "next_up")
         if nxt:
             sections.append({"title": "Next Up", "items": nxt})
         # 'Latest in <Library>' for the libraries that hold playable media.
@@ -405,8 +450,20 @@ class MediaClient:
         # (same as the old safe()) and logs a warning; the executor is
         # created and shut down within this call, so no threads leak.
         if libs:
-            # C1 (fully parallel): one worker per library, no core-count cap;
-            # only the generous safety ceiling bounds the wave size.
+            # FIX-3 (gate): the per-library "Latest in" fan-out is now BOUNDED
+            # to HOME_FANOUT_MAX_WORKERS (6) concurrent requests instead of one
+            # worker per library with no cap — the old unbounded burst could
+            # overrun the server and made per-request timeouts likelier, which
+            # silently dropped sections. The connection pool is sized >=
+            # this ceiling so workers never stall on pool exhaustion. Each
+            # worker's future is tagged with its library INDEX and results are
+            # written into a pre-sized list, so the sections are reassembled
+            # in the exact library order of the old serial loop — parallelism
+            # must never reorder the grid. A library whose call still FAILS
+            # after retries degrades to an empty section AND is logged with a
+            # WARN (so failed-vs-genuinely-empty is distinguishable in the
+            # journal); the executor is created and shut down within this
+            # call, so no threads leak.
             workers = max(1, min(len(libs), HOME_FANOUT_MAX_WORKERS))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {pool.submit(self.latest_in, lib["id"]): i
@@ -417,8 +474,12 @@ class MediaClient:
                     try:
                         results[i] = fut.result()
                     except MediaError as e:
-                        _log("WARN", f"latest_in failed for library "
-                                      f"{libs[i]['name']!r}: {e}")
+                        _log("WARN", f"latest_in lib={libs[i]['name']!r} "
+                                      f"failed after retries: {e}")
+                        results[i] = []
+                    except Exception as e:  # noqa: BLE001 - never blank silently
+                        _log("WARN", f"latest_in lib={libs[i]['name']!r} "
+                                      f"failed after retries: {e!r}")
                         results[i] = []
             for lib, items in zip(libs, results):
                 if items:
