@@ -15,9 +15,17 @@ const state = {
   // in the view's focusable list), so re-renders / view switches restore focus
   // instead of snapping back to the first tile.
   focusMem: {},
+  // Long-press OK tracking: keydown arms a hold timer on a media tile,
+  // keyup decides short vs long. Null when no press is in flight.
+  pressHold: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
+
+// Hold time after which an OK (Enter) press counts as a long press. Same value
+// as CEC_LONGPRESS_MS in cec_kbd.c so the remote's Home long-press and the
+// UI's OK long-press feel identical.
+const LONGPRESS_MS = 800;
 
 const APP_TYPES = [
   { value: "mpv", label: "mpv (native HEVC)" },
@@ -301,10 +309,33 @@ document.addEventListener("keydown", (e) => {
       // A real keyboard's Enter (and the remote OK, which arrives as Enter)
       // should activate the focused control everywhere, not only inside the
       // on-screen keyboard. Without this, Enter did nothing on the network /
-      // settings fields, so a USB keyboard was useless there.
+      // settings fields, so a USB keyboard was useless there. (Media tiles are
+      // the exception: their click is deferred to keyup so a long hold can
+      // toggle watched instead of also starting playback — see below.)
       if (cur && (cur.tagName === "BUTTON" || cur.tagName === "A")) {
         e.preventDefault();
-        cur.click();
+        // On a media tile the click is DEFERRED to keyup: browsers fire
+        // Enter's click on keydown, so clicking here would start playback
+        // immediately and a long hold would BOTH play and toggle. Instead
+        // keydown only arms the hold timer; keyup decides: released before
+        // LONGPRESS_MS -> short press (click = play/open), held past it ->
+        // the timer fired toggleWatched() and the keyup swallows the click.
+        // Autorepeat keydowns (e.repeat) and a second arming while a press is
+        // in flight must not re-arm: only the FIRST keydown arms the timer.
+        if (cur.classList && cur.classList.contains("media-tile")) {
+          if (!e.repeat && !state.pressHold) {
+            state.pressHold = {
+              el: cur,
+              fired: false,
+              timer: setTimeout(() => {
+                if (state.pressHold) state.pressHold.fired = true;
+                toggleWatched(cur);
+              }, LONGPRESS_MS),
+            };
+          }
+        } else {
+          cur.click();
+        }
       }
       break;
     case "Backspace":
@@ -325,6 +356,21 @@ document.addEventListener("keydown", (e) => {
     default:
       break;
   }
+});
+
+/* Resolve a pending OK press on a media tile at keyup: if the hold timer
+   already fired (>= LONGPRESS_MS) this was a long press — toggleWatched()
+   already ran and the click is suppressed; otherwise it was a short press
+   and the deferred click now activates the tile (play / open), exactly like
+   the old keydown-click behaviour. Focus having moved elsewhere in between
+   cancels the click. */
+document.addEventListener("keyup", (e) => {
+  if (e.key !== "Enter" || !state.pressHold) return;
+  const ph = state.pressHold;
+  clearTimeout(ph.timer);
+  state.pressHold = null;
+  if (ph.fired) { e.preventDefault(); return; } // long press: no click
+  if (ph.el && document.activeElement === ph.el) ph.el.click(); // short press
 });
 
 /* ---------- views ---------- */
@@ -518,7 +564,7 @@ function metaLine(it) {
 function mediaTile(it) {
   const b = document.createElement("button");
   b.type = "button";
-  b.className = "media-tile" + (it.resumed ? " resumed" : "");
+  b.className = "media-tile" + (it.resumed ? " resumed" : "") + (it.played ? " watched" : "");
   b.dataset.itemId = it.id;
   // Layout A: poster on top, solid caption strip BELOW the poster (never
   // overlaid on the artwork) so the title is always fully legible.
@@ -549,6 +595,14 @@ function mediaTile(it) {
     r.className = "media-resume";
     r.textContent = fmtTicks(it.resume);
     b.appendChild(r);
+  }
+  // Watched badge: checkmark chip on the poster's top-left corner (the
+  // resume chip owns the top-right). CSS dims the whole tile.
+  if (!it.isFolder && it.played) {
+    const w = document.createElement("em");
+    w.className = "media-watched";
+    w.textContent = "✓";
+    b.appendChild(w);
   }
   const cap = document.createElement("div");
   cap.className = "media-caption";
@@ -645,6 +699,64 @@ async function playItem(it) {
     }
   } catch (err) {
     showToast(err.message, true);
+  }
+}
+
+/* Long-press OK on a media tile: toggle the item's Played flag on the
+   jellyfin/emby server. On success the tile is updated in place (watched
+   -> checkmark + dimmed, and removed from any Continue-Watching section
+   because "seen" means no resume); on failure only an error toast shows
+   and the tile is left unchanged — the launcher never crashes. */
+async function toggleWatched(tile) {
+  const itemId = tile.dataset.itemId;
+  if (!itemId || !state.media.app) return;
+  const it = findMediaItem(itemId);
+  if (!it || it.isFolder) return;
+  const played = !it.played;
+  try {
+    await api("/api/media/played", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ app: state.media.app.name, item: itemId, played }),
+    });
+  } catch (err) {
+    showToast("Could not update watched: " + err.message, true);
+    return;
+  }
+  applyPlayedToState(itemId, played);
+  showToast(played ? "✓ Marked watched" : "Marked unwatched");
+  renderMedia();
+}
+
+function findMediaItem(itemId) {
+  if (state.media.sections) {
+    for (const sec of state.media.sections)
+      for (const it of sec.items) if (it.id === itemId) return it;
+    return null;
+  }
+  return state.media.items.find((it) => it.id === itemId) || null;
+}
+
+/* Reflect a server-side Played flip in the local model, then let the caller
+   re-render. Marking played clears resume (the server does too) and drops
+   the item from any Continue Watching section; un-marking restores the
+   plain tile (it reappears in Continue Watching on the next reload). */
+function applyPlayedToState(itemId, played) {
+  // The same item can appear in more than one section (each section is its
+  // own list of objects), so update EVERY instance, not just the first found.
+  const all = state.media.sections
+    ? state.media.sections.flatMap((s) => s.items)
+    : state.media.items;
+  for (const it of all) {
+    if (it.id !== itemId) continue;
+    it.played = played;
+    if (played) { it.resumed = false; it.resume = 0; }
+  }
+  if (played && state.media.sections) {
+    for (const sec of state.media.sections) {
+      if (/continue watching/i.test(sec.title)) sec.items = sec.items.filter((x) => x.id !== itemId);
+    }
+    state.media.sections = state.media.sections.filter((s) => s.items.length);
   }
 }
 
