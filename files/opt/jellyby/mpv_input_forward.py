@@ -130,10 +130,14 @@ SHIFT_SEEK = {KEY_LEFT: SEEK_SHIFT_LEFT, KEY_RIGHT: SEEK_SHIFT_RIGHT}
 # hatch on the direct-DRM path: `quit` makes mpv exit, which trips play.sh's
 # detached restore trap (start jellyby-x then jellyby-kiosk) -> launcher back.
 KEYMAP = {
-    KEY_UP:       [["cycle", "audio"], ["show-text", "Audio: ${audio} / ${aid}", 2500]],
-    KEY_DOWN:     [["cycle", "sub"],   ["show-text", "Subtitles: ${sub} / ${sid}", 2500]],
-    KEY_ENTER:    [["cycle", "sub-visibility"], ["show-text", "Subtitles ${sub-visibility}", 2000]],
-    KEY_KPENTER:  [["cycle", "sub-visibility"], ["show-text", "Subtitles ${sub-visibility}", 2000]],
+    # NOTE: JSON-IPC array-form commands do NOT expand ${...} properties
+    # (only input.conf's flat-text parser does), so every show-text that
+    # contains a ${...} token is prefixed with "expand-properties" as the
+    # FIRST array element -- otherwise the OSD shows the literal "${audio}".
+    KEY_UP:       [["cycle", "audio"], ["expand-properties", "show-text", "Audio: ${audio} / ${aid}", 2500]],
+    KEY_DOWN:     [["cycle", "sub"],   ["expand-properties", "show-text", "Subtitles: ${sub} / ${sid}", 2500]],
+    KEY_ENTER:    [["cycle", "sub-visibility"], ["expand-properties", "show-text", "Subtitles ${sub-visibility}", 2000]],
+    KEY_KPENTER:  [["cycle", "sub-visibility"], ["expand-properties", "show-text", "Subtitles ${sub-visibility}", 2000]],
     KEY_SPACE:    [["cycle", "pause"]],
     KEY_LEFT:     [["seek", -5]],
     KEY_RIGHT:    [["seek", 5]],
@@ -143,14 +147,14 @@ KEYMAP = {
     KEY_ESC:      [["quit"]],
     KEY_Q:        [["quit"]],
     # colour-key fallback (remotes that have red/green/yellow)
-    KEY_F2:       [["cycle", "audio"], ["show-text", "Audio: ${audio} / ${aid}", 2500]],
-    KEY_F3:       [["cycle", "sub"],   ["show-text", "Subtitles: ${sub} / ${sid}", 2500]],
-    KEY_F4:       [["cycle", "sub-visibility"], ["show-text", "Subtitles ${sub-visibility}", 2000]],
+    KEY_F2:       [["cycle", "audio"], ["expand-properties", "show-text", "Audio: ${audio} / ${aid}", 2500]],
+    KEY_F3:       [["cycle", "sub"],   ["expand-properties", "show-text", "Subtitles: ${sub} / ${sid}", 2500]],
+    KEY_F4:       [["cycle", "sub-visibility"], ["expand-properties", "show-text", "Subtitles ${sub-visibility}", 2000]],
     KEY_F1:       [["show-text", "UP=audio  DOWN=subtitle  OK=subs on/off  BACK/HOME=exit", 4000]],
     # number-key fallback
-    KEY_1:        [["cycle", "audio"], ["show-text", "Audio: ${audio} / ${aid}", 2500]],
-    KEY_2:        [["cycle", "sub"],   ["show-text", "Subtitles: ${sub} / ${sid}", 2500]],
-    KEY_3:        [["cycle", "sub-visibility"], ["show-text", "Subtitles ${sub-visibility}", 2000]],
+    KEY_1:        [["cycle", "audio"], ["expand-properties", "show-text", "Audio: ${audio} / ${aid}", 2500]],
+    KEY_2:        [["cycle", "sub"],   ["expand-properties", "show-text", "Subtitles: ${sub} / ${sid}", 2500]],
+    KEY_3:        [["cycle", "sub-visibility"], ["expand-properties", "show-text", "Subtitles ${sub-visibility}", 2000]],
 }
 
 
