@@ -483,6 +483,26 @@ class MediaClient:
                                       f"failed after retries: {e!r}")
                         results[i] = []
             for lib, items in zip(libs, results):
+                if not items:
+                    # A library that came back EMPTY may be a transient
+                    # empty-200 (or a failed-after-retries worker that was
+                    # logged above) -- do ONE re-fetch of latest_in before
+                    # giving up, and log so empty-after-retry is
+                    # distinguishable from a genuine error in the journal.
+                    # A failed re-fetch must NOT crash: swallow to empty.
+                    try:
+                        items = self.latest_in(lib["id"])
+                    except MediaError as e:
+                        _log("WARN", f"latest_in lib={lib['name']!r} "
+                                      f"retry raised after retries: {e}")
+                        items = []
+                    except Exception as e:  # noqa: BLE001 - never blank silently
+                        _log("WARN", f"latest_in lib={lib['name']!r} "
+                                      f"retry raised: {e!r}")
+                        items = []
+                    if not items:
+                        _log("WARN", f"latest_in lib={lib['name']!r} "
+                                      f"empty-after-retry (upstream 0 items)")
                 if items:
                     sections.append({"title": "Latest in " + lib["name"],
                                      "items": items})
