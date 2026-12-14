@@ -44,6 +44,7 @@ plog() {
 # decision; emit one greppable journal line per fallback with app + rc + reason
 # (reason = the captured resolve stderr tail when set, else see [play] lines
 # above). 2026-12-12 batch 3 (audit MED: fallback was invisible in the journal).
+# shellcheck disable=SC2154  # rc IS assigned: first statement of the EXIT trap string is rc=$?
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then plog "fallback app=${APP:-unknown} rc=$rc reason=$( [ -n "${_rerr:-}" ] && printf %s "$_rerr" || echo "nonzero exit (see [play] lines above)" )"; fi' EXIT
 
 # Board-aware mpv selection. On the Radxa ZERO 3 (board == zero3) the stock
@@ -193,7 +194,8 @@ launch_mpv() {
   if command -v systemd-cat >/dev/null 2>&1; then
     nohup "$MPV_BIN" "$@" > >(exec systemd-cat -t jellyby-mpv) 2>&1 &
   else
-    local _log="${XDG_RUNTIME_DIR:-/tmp}/jellyby-play-$(date +%s).log"
+    local _log
+    _log="${XDG_RUNTIME_DIR:-/tmp}/jellyby-play-$(date +%s).log"
     nohup "$MPV_BIN" "$@" >>"$_log" 2>&1 &
   fi
 }
@@ -218,6 +220,7 @@ fi
 # independently of this shell / the SSH session dying.
 if [ "$STOPPED" = "1" ]; then
   RESTORE_LOG="${XDG_RUNTIME_DIR:-/tmp}/jellyby-play-restore.log"
+  # shellcheck disable=SC2016  # intentional: the inner single quotes are literal text inside the sh -c payload, not shell syntax
   nohup sh -c '
     MPV_PID='"$MPV_PID"'
     MPV_IPC_SOCKET="'"$MPV_IPC_SOCKET"'"
