@@ -224,6 +224,7 @@ def _norm_item(it):
         "series_id": str(it.get("SeriesId", "") or ""),
         "poster": bool(tags.get("Primary")),
         "resume": int(ud.get("PlaybackPositionTicks", 0) or 0),
+        "played": bool(ud.get("Played")),
         "year": year,
         "rating": rating,
         "progress": progress,
@@ -492,6 +493,22 @@ class MediaClient:
     def item(self, item_id):
         res = self._req(f"/Users/{self.user_id}/Items/{item_id}")
         return _norm_item(res)
+
+    def set_played(self, item_id, played):
+        """Toggle the item's Played flag on the server. Jellyfin and Emby
+        share the same user-scoped endpoint:
+          played   -> POST   /Users/{userId}/PlayedItems/{itemId}
+          unplayed -> DELETE /Users/{userId}/PlayedItems/{itemId}
+        userId is the authenticated session user, derived exactly like
+        libraries()/resume() already do. Marking played also clears the
+        resume position server-side, so the item leaves Continue Watching.
+        """
+        path = f"/Users/{self.user_id}/PlayedItems/{item_id}"
+        if played:
+            self._req(path, method="POST", payload={})
+        else:
+            self._req(path, method="DELETE")
+        return bool(played)
 
     def _raw_item(self, item_id):
         """Full server item incl. MediaSources, for playback-profile decisions."""

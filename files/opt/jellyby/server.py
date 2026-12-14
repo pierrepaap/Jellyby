@@ -22,6 +22,9 @@ Serves the kiosk UI from /opt/jellyby/www and a small API on 127.0.0.1:8901:
   GET  /api/media/poster?app=<name>&item=<id> -> poster image bytes (token stays server-side)
   POST /api/media/play    -> {"app":..., "item":...} resolve a direct stream URL
                             and launch system mpv via play.sh (browser fallback)
+  POST /api/media/played  -> {"app":..., "item":..., "played": true|false} toggle
+                            the item's Played flag on the jellyfin/emby server
+                            (POST/DELETE /Users/{userId}/PlayedItems/{itemId})
   POST /api/system/reboot
   POST /api/system/poweroff
 
@@ -797,6 +800,33 @@ class Handler(BaseHTTPRequestHandler):
                                    "fallback": True,
                                    "reason": _reason})
             return self._json({"ok": True, "mode": "mpv"})
+        if path == "/api/media/played":
+            # Mutation endpoint: the base _send already sets
+            # Cache-Control: no-store, so the response is never cached. A
+            # failed toggle answers 502 with the reason; the UI shows an
+            # error toast and leaves the tile unchanged (it never flips
+            # optimistically).
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                app = find_app(str(payload.get("app", "")).strip())
+                if app is None:
+                    return self._json({"error": "no such app"}, 404)
+                item = str(payload.get("item", "")).strip()
+                if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", item):
+                    return self._json({"error": "invalid item"}, 400)
+                played = payload.get("played")
+                if not isinstance(played, bool):
+                    return self._json({"error": "played must be true or false"}, 400)
+                client = media_client(app)
+                client.set_played(item, played)
+            except (ValueError, UnicodeDecodeError) as e:
+                return self._json({"error": str(e)}, 400)
+            except MediaError as e:
+                _app = app.get("name") if isinstance(app, dict) else "?"
+                log("WARN", f"set_played app={_app} item={item} played={played} failed: {e}")
+                return self._json({"error": str(e)}, 502)
+            log("INFO", f"set_played app={app['name']} item={item} played={played} ok")
+            return self._json({"ok": True, "item": item, "played": played})
         if path == "/api/network":
             try:
                 payload = json.loads(raw.decode("utf-8"))

@@ -291,6 +291,26 @@ code { background: var(--panel); padding: 2px 6px; border-radius: 4px; font-size
   border-radius: 6px;
   padding: 3px 8px;
 }
+/* Watched badge: green checkmark chip on the poster's top-LEFT corner (the
+   resume chip owns the top-right), shown on tiles the server reports as
+   Played. The whole tile is dimmed so watched items read as "done" at a
+   glance. Long-press OK on a tile toggles this state. */
+.media-watched {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f1115;
+  background: #5cd67a;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.media-tile.watched { opacity: 0.55; }
+.media-tile.watched .media-poster { filter: saturate(0.6); }
+.media-tile.watched:focus { opacity: 0.85; }
 /* Crisper, geometry-stable focus ring for media tiles (no scale). */
 .media-tile:focus {
   border-color: var(--accent) !important;
