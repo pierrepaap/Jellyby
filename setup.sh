@@ -50,6 +50,13 @@ fi
 case "$BOARD" in pi4|zero3) ;; *) echo "unsupported JELLYBY_BOARD: $BOARD"; exit 1 ;; esac
 echo "==> Board: $BOARD"
 
+# jellyby-mpv-input is zero3-only: it bridges the CEC virtual keyboard into
+# mpv's IPC socket on the zero3 direct-DRM path. pi4 must not get the unit.
+SERVICES=(jellyby-web jellyby-x jellyby-kiosk cec-kbd readsb)
+if [[ "$BOARD" == "zero3" ]]; then
+  SERVICES+=(jellyby-mpv-input)
+fi
+
 echo "==> Updating package lists"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -171,9 +178,13 @@ install -m 644 "$FILES/etc/X11/xorg.conf.d/99-jellyby.conf" /etc/X11/xorg.conf.d
 
 # jellyby-mpv-input: bridges the CEC virtual keyboard into mpv's IPC socket on
 # the zero3 direct-DRM path (mpv on bare DRM-KMS has no input backend of its
-# own, so remote keys would be dead during zero-copy playback). Harmless on
-# pi4 (no DRM socket ever appears there, so it just idle-watches).
-for unit in jellyby-web jellyby-x jellyby-kiosk cec-kbd jellyby-mpv-input readsb; do
+# own, so remote keys would be dead during zero-copy playback). zero3 only.
+if [[ "$BOARD" != "zero3" && "${JELLYBY_OFFLINE:-0}" != "1" ]]; then
+  # Defensive: an older setup.sh installed the zero3-only unit on every board.
+  systemctl disable --now jellyby-mpv-input 2>/dev/null || true
+  rm -f /etc/systemd/system/jellyby-mpv-input.service
+fi
+for unit in "${SERVICES[@]}"; do
   install -m 644 "$FILES/etc/systemd/system/$unit.service" "/etc/systemd/system/$unit.service"
 done
 
@@ -273,13 +284,13 @@ fi
 
 echo "==> Enabling services"
 if [[ "${JELLYBY_OFFLINE:-0}" == "1" ]]; then
-  systemctl enable ssh jellyby-web cec-kbd jellyby-mpv-input jellyby-x jellyby-kiosk readsb
+  systemctl enable ssh "${SERVICES[@]}"
   apt-get clean
   rm -rf /var/lib/apt/lists/* /opt/readsb-src
 else
   systemctl daemon-reload
   systemctl enable --now ssh
-  systemctl enable --now jellyby-web cec-kbd jellyby-mpv-input jellyby-x jellyby-kiosk readsb
+  systemctl enable --now "${SERVICES[@]}"
 fi
 
 echo
