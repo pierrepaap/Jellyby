@@ -2,10 +2,11 @@
 # Jellyby Wayland kiosk session: the single app the cage compositor runs
 # (jellyby-wayland.service: cage -s -- /opt/jellyby/wayland-session.sh).
 #
-# cage already owns KMS, hides the cursor (-s) and forces the one surface
-# fullscreen, so this wrapper only has to make sure the launcher web server
-# is up and then exec the kiosk browser as a normal Wayland client.
-# WAYLAND_DISPLAY/XDG_RUNTIME_DIR are set by the compositor unit.
+# cage already owns KMS and forces the one surface fullscreen (and draws no
+# cursor on a pointer-less TV), so this wrapper only has to make sure the
+# launcher web server is up and then exec the kiosk browser as a normal
+# Wayland client. cage runs this script as its child and exports
+# WAYLAND_DISPLAY (=wayland-0) + XDG_RUNTIME_DIR into our environment.
 set -euo pipefail
 
 echo "[wayland-session] compositor up (WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset}, XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}); waiting for the launcher on 127.0.0.1:8901 ..."

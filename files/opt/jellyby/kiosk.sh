@@ -1,9 +1,9 @@
 #!/bin/bash
 # Launch the kiosk browser against the local Jellyby launcher, as a Wayland
 # client of the cage compositor (jellyby-wayland.service -> wayland-session.sh
-# -> this script). cage owns KMS, hides the cursor (-s) and forces this single
-# surface fullscreen, so there is no X-readiness wait, no openbox, no
-# unclutter, no xdotool any more.
+# -> this script). cage owns KMS and forces this single surface fullscreen
+# (and draws no cursor on a pointer-less TV), so there is no X-readiness wait,
+# no openbox, no unclutter, no xdotool any more.
 #
 # Sandbox stays ENABLED (the launcher loads remote web UIs). On Pi OS Bookworm
 # unprivileged user namespaces are on by default (kernel.unprivileged_userns_clone=1);
@@ -17,7 +17,8 @@ if [ -z "$BIN" ]; then
 fi
 
 # Under Wayland the display is already up when this runs (the compositor is our
-# parent process); WAYLAND_DISPLAY + XDG_RUNTIME_DIR come from the unit env.
+# parent process): cage exports WAYLAND_DISPLAY (=wayland-0) and XDG_RUNTIME_DIR
+# into the environment of the session it spawns, so we inherit both here.
 if [ -z "${WAYLAND_DISPLAY:-}" ]; then
   echo "[kiosk] WARN WAYLAND_DISPLAY unset — running outside the compositor?" >&2
 else

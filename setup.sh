@@ -137,6 +137,10 @@ fi
 # /dev/mpp_service + /dev/rga + /dev/dma_heap on Rockchip (the udev rule
 # installed below puts those in the video group). 'input' is belt-and-braces
 # for direct evdev access if seatd is ever bypassed.
+# The 'seat' group is normally created by seatd's postinst, but that does not
+# run inside the CI chroot, and a missing group would abort setup under set -e,
+# so ensure it exists before adding media to it.
+getent group seat >/dev/null || groupadd --system seat
 usermod -aG video,audio,seat,input media
 getent group render >/dev/null && usermod -aG render media
 

@@ -121,7 +121,12 @@ fi
 # mpv runs as a Wayland client of the cage compositor: point it at the
 # compositor's socket directory (jellyby-wayland.service RuntimeDirectory,
 # 0700 media:media — we run as media, so we can connect). jellyby-web's own
-# XDG_RUNTIME_DIR (/run/jellyby-web) does NOT hold the wayland socket.
+# XDG_RUNTIME_DIR (/run/jellyby-web) does NOT hold the wayland socket. This
+# script is NOT a child of cage (it runs under jellyby-web.service), so it
+# cannot inherit WAYLAND_DISPLAY from the compositor and must set it: cage
+# names its socket wayland-0 (wl_display_add_socket_auto in a runtime dir with
+# no other compositor socket — see jellyby-wayland.service), so wayland-0 is
+# the deterministic value.
 export XDG_RUNTIME_DIR="${JELLYBY_WL_XDG_RUNTIME_DIR:-/run/jellyby-wayland}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 
