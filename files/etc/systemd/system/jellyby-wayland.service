@@ -31,13 +31,14 @@ Environment=XDG_RUNTIME_DIR=/run/jellyby-wayland
 RuntimeDirectory=jellyby-wayland
 RuntimeDirectoryMode=0700
 # cage forces the single surface fullscreen, so no openbox/window manager is
-# needed. The cursor is never drawn because this is a remote-only TV kiosk
-# with no pointer device attached (cage shows no cursor when no pointer is
-# present) — that replaces the old unclutter-xfixes; cage 0.2.0 (Debian
+# needed. cage draws a cursor only while a pointer device exists; on zero3 the
+# udev rules drop the bogus pointer tag of dw_hdmi (no cursor without a
+# pointer) — that replaces the old unclutter-xfixes; cage 0.2.0 (Debian
 # Trixie) has no cursor-hide flag, and its -s flag means 'allow VT switching',
 # which a locked kiosk does not want, so it is intentionally NOT passed.
-# Seat access on Armbian minimal comes from seatd (media is in the 'seat'
-# group, see setup.sh): cage gets DRM master + libinput through it, no logind.
+# Seat access comes from seatd (Debian runs it as 'seatd -g video', and media
+# is in video): cage gets DRM master + libinput through it, so this system
+# service needs no logind session.
 ExecStart=/usr/bin/cage -- /opt/jellyby/wayland-session.sh
 Restart=always
 RestartSec=2

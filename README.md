@@ -79,7 +79,7 @@ ZERO 3 install steps:
 ```
 
 One compositor owns the display: **cage** (single-app kiosk, wlroots) runs as
-user `media` with seat access via **seatd** (Armbian minimal has no logind).
+user `media` with seat access via **seatd** (a system service has no logind session).
 cage is in Debian Trixie (the Armbian base) as package `cage`; if a future
 base ever drops it, `labwc` (also in Trixie) is the fallback wlroots
 compositor — point `jellyby-wayland.service` at `labwc` with an autostart that

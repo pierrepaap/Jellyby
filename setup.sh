@@ -69,13 +69,12 @@ fi
 
 echo "==> Installing packages (browser: $CHROMIUM_PKG)"
 # Display stack: cage (single-app kiosk compositor, wlroots) + seatd for seat
-# access on Armbian minimal (no logind there). Chromium needs no extra package
-# for Wayland (ozone is built in); mesa/gbm come in via mpv. libinput-bin is
-# the CLI for debugging input devices under the compositor.
+# access (a system service has no logind session). Chromium needs no extra package
+# for Wayland (ozone is built in); mesa/gbm come in via mpv.
 apt-get install -y \
   "$CHROMIUM_PKG" \
   mpv \
-  cage seatd libinput-bin \
+  cage seatd \
   openssh-server sudo \
   git make gcc pkg-config linux-libc-dev \
   v4l-utils \
@@ -133,16 +132,14 @@ if ! id media >/dev/null 2>&1; then
   done
   useradd --create-home --shell /bin/bash --uid "$MEDIA_UID" --user-group media
 fi
-# The Wayland compositor (cage) needs KMS + libinput seat access: on Armbian
-# minimal that comes from seatd, whose ACL group is 'seat' (logind would use
-# its own seat0 session instead — not present on minimal images). mpv needs
+# The Wayland compositor (cage) needs KMS + libinput seat access, which comes
+# from seatd (Debian runs it as 'seatd -g video'). mpv needs
 # the GPU (renderD128) and the hardware decoder nodes: rpivid V4L2 on the Pi,
 # /dev/mpp_service + /dev/rga + /dev/dma_heap on Rockchip (the udev rule
 # installed below puts those in the video group). 'input' is belt-and-braces
 # for direct evdev access if seatd is ever bypassed.
-# The 'seat' group is normally created by seatd's postinst, but that does not
-# run inside the CI chroot, and a missing group would abort setup under set -e,
-# so ensure it exists before adding media to it.
+# 'seat' is for seatd builds that use that group instead of video; create it if
+# missing, because usermod would otherwise abort setup under set -e.
 getent group seat >/dev/null || groupadd --system seat
 usermod -aG video,audio,seat,input media
 getent group render >/dev/null && usermod -aG render media

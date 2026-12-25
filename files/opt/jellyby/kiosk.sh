@@ -68,6 +68,14 @@ TV_UA="Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTM
 # fullscreen/undecorated behaviour, which cage then maps to its single
 # fullscreen surface. --ozone-platform=wayland + UseOzonePlatform select the
 # native Wayland backend (no XWayland involved).
+# Chromium's profile lock is a symlink named <hostname>-<pid>. After an unclean
+# stop plus a hostname change it looks like "in use on another computer" and
+# Chromium waits on a dialog instead of starting. This script is the only user
+# of the profile, so with no Chromium of ours running the lock is stale.
+if ! pgrep -u "$(id -u)" -x "chromium|chromium-browse" >/dev/null 2>&1; then
+  rm -f /home/media/.config/jellyby/Singleton{Lock,Cookie,Socket}
+fi
+
 exec "$BIN" \
   "${EXTRA_FLAGS[@]}" \
   --ozone-platform=wayland \
