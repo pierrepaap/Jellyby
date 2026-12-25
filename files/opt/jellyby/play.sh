@@ -1,12 +1,15 @@
 #!/bin/bash
 # play.sh <app-name> [--url-file <file>] [--start <seconds>]
 #
-# Resolve the stream for a Jellyfin/Emby app and play it with mpv in fullscreen
-# on DISPLAY :0, returning to the launcher when mpv exits (remote exit key =
-# Ctrl+W -> 'quit' in input.conf). The binary is board-aware: the system mpv
-# everywhere (Pi 4 rpivid V4L2 hwdec), except on the ZERO 3 where the
-# self-contained HW-decode build /usr/bin/jellyby-mpv (rkmpp) is used when
-# installed — see the MPV_BIN selection below.
+# Resolve the stream for a Jellyfin/Emby app and play it with mpv fullscreen on
+# the Wayland kiosk compositor (cage, jellyby-wayland.service), returning to
+# the launcher when mpv exits (remote exit key = Ctrl+W -> 'quit' in
+# input.conf). mpv is an ordinary Wayland client: the compositor passes dmabuf
+# planes, so on the zero3 hwdec=rkmpp is TRUE zero-copy and the CEC keyboard
+# reaches mpv through libinput — no bare-DRM mode, no IPC forwarder, no sudo.
+# The binary is board-aware: the system mpv everywhere (Pi 4 rpivid V4L2
+# hwdec), except on the ZERO 3 where the self-contained HW-decode build
+# /usr/bin/jellyby-mpv (rkmpp) is used when installed — see MPV_BIN below.
 #
 # --url-file: play the (already resolved) URL contained in <file> instead of
 #   resolving here. The URL carries the api_key in its query string, so it is
@@ -115,69 +118,12 @@ else
   rm -f "$RESOLVE_ERR"
 fi
 
-export DISPLAY="${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
-
-# --- zero3 direct-DRM zero-copy path (rkmpp2 promotion, 2026-12-11) -----------
-# On the Radxa ZERO 3 the kiosk runs on shared X11 (vo=gpu gpu-context=x11egl),
-# where zero-copy rkmpp cannot get a DRM fd and falls back to software. The
-# proven zero-copy invocation needs a bare DRM-KMS display, so for direct-DRM
-# playback we stop the kiosk (Xorg) first, run mpv on the raw DRM device, and
-# the detached restore trap brings the kiosk back when mpv exits. Server-side
-# transcode (browser fallback) remains the documented fallback for anything
-# that still fails. Winning invocation, proven 8-bit AND 10-bit Main10:
-#   --vo=gpu --gpu-context=drm --gpu-hwdec-interop=drmprime --hwdec=rkmpp
-# Failure handling (2026-12-12): the branch decision is always logged; if the
-# `sudo -n systemctl stop` is denied/fails we ABORT direct-DRM and fall back to
-# the normal X11 args instead of launching a DRM mpv that would fight X for DRM
-# master (black screen, no log). The restore trap waits on the known child pid
-# (works for both `mpv` and `jellyby-mpv`) and logs every restore step rc.
-# Fixed, predictable mpv IPC socket path for the direct-DRM input forwarder
-# (jellyby-mpv-input.service). On bare DRM-KMS (no X) mpv reads NO /dev/input
-# device on its own, so remote keys would be dead; the forwarder reads the
-# CEC virtual keyboard and drives mpv over this socket (audio/sub cycling AND
-# the HOME/BACK "leave the movie" escape -> mpv quit -> restore trap below).
-# XDG_RUNTIME_DIR is /run/jellyby-web (jellyby-web.service RuntimeDirectory);
-# the forwarder watches exactly this path. (2026-12-13 drm-input fix)
-MPV_IPC_SOCKET="${XDG_RUNTIME_DIR:-/tmp}/mpvsocket"
-
-EXTRA_MPV_ARGS=()
-DIRECT_DRM=0
-if [ "${_board:-}" = "zero3" ] && [ "${JELLYBY_DIRECT_DRM:-0}" = "1" ]; then
-  DIRECT_DRM=1
-fi
-plog "direct-drm: JELLYBY_DIRECT_DRM=${JELLYBY_DIRECT_DRM:-unset} board=${_board:-unknown} -> using $([ "$DIRECT_DRM" = 1 ] && echo direct-DRM || echo X11) args"
-
-STOPPED=0
-if [ "$DIRECT_DRM" = "1" ]; then
-  # --input-ipc-server lets jellyby-mpv-input.service forward CEC remote keys
-  # (and the HOME/BACK escape) into this bare-DRM mpv, which has no input
-  # backend of its own. Stale socket from a prior crashed run is removed first.
-  rm -f "$MPV_IPC_SOCKET" 2>/dev/null || true
-  EXTRA_MPV_ARGS=(--vo=gpu --gpu-context=drm --gpu-hwdec-interop=drmprime --hwdec=rkmpp --input-ipc-server="$MPV_IPC_SOCKET")
-  if command -v sudo >/dev/null 2>&1; then
-    # stop kiosk for the duration of playback so mpv can own DRM master.
-    stop_rc=0
-    _e="$(sudo -n systemctl stop jellyby-kiosk 2>&1)" || stop_rc=$?
-    [ "$stop_rc" -eq 0 ] || plog "ERROR sudo stop jellyby-kiosk rc=$stop_rc: $(printf '%s' "$_e" | tail -c 200 | tr '\n' ' ')"
-    if [ "$stop_rc" -eq 0 ]; then
-      _e="$(sudo -n systemctl stop jellyby-x 2>&1)" || stop_rc=$?
-      [ "$stop_rc" -eq 0 ] || plog "ERROR sudo stop jellyby-x rc=$stop_rc: $(printf '%s' "$_e" | tail -c 200 | tr '\n' ' ')"
-    fi
-    if [ "$stop_rc" -ne 0 ]; then
-      plog "ERROR sudo stop failed rc=$stop_rc, aborting direct-DRM, falling back to X11 playback args"
-      DIRECT_DRM=0
-      EXTRA_MPV_ARGS=()
-    else
-      STOPPED=1
-      plog "stopped jellyby-kiosk + jellyby-x (rc=0), direct-DRM armed"
-    fi
-  else
-    plog "WARN sudo not available, cannot stop kiosk — aborting direct-DRM, falling back to X11 playback args"
-    DIRECT_DRM=0
-    EXTRA_MPV_ARGS=()
-  fi
-fi
+# mpv runs as a Wayland client of the cage compositor: point it at the
+# compositor's socket directory (jellyby-wayland.service RuntimeDirectory,
+# 0700 media:media — we run as media, so we can connect). jellyby-web's own
+# XDG_RUNTIME_DIR (/run/jellyby-web) does NOT hold the wayland socket.
+export XDG_RUNTIME_DIR="${JELLYBY_WL_XDG_RUNTIME_DIR:-/run/jellyby-wayland}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 
 START_ARG=()
 if [ -n "$START" ]; then
@@ -185,11 +131,11 @@ if [ -n "$START" ]; then
 fi
 
 # Launch mpv detached so this script returns immediately; the launcher UI stays
-# underneath and is visible again when mpv exits. The stream URL (with its
-# api_key) is handed over via the playlist file, not via argv.
-# mpv output is routed to the journal (tag jellyby-mpv) instead of /dev/null,
-# so "Failed to acquire DRM master" / hwdec errors are diagnosable; fallback
-# is a per-run logfile when systemd-cat is unavailable.
+# underneath (same compositor surface) and is visible again when mpv exits.
+# The stream URL (with its api_key) is handed over via the playlist file, not
+# via argv. mpv output is routed to the journal (tag jellyby-mpv), so hwdec
+# errors are diagnosable; fallback is a per-run logfile when systemd-cat is
+# unavailable.
 launch_mpv() {
   if command -v systemd-cat >/dev/null 2>&1; then
     nohup "$MPV_BIN" "$@" > >(exec systemd-cat -t jellyby-mpv) 2>&1 &
@@ -200,9 +146,9 @@ launch_mpv() {
   fi
 }
 launch_mpv --config-dir="$MPV_CONFIG_DIR" --playlist="$URL_FILE" \
-  "${START_ARG[@]}" ${EXTRA_MPV_ARGS[@]+"${EXTRA_MPV_ARGS[@]}"}
+  ${START_ARG[@]+"${START_ARG[@]}"}
 MPV_PID=$!
-plog "mpv launched pid=$MPV_PID app=$APP mode=$([ "$DIRECT_DRM" = 1 ] && echo direct-DRM || echo X11) (output -> journal tag jellyby-mpv)"
+plog "mpv launched pid=$MPV_PID app=$APP on the Wayland compositor (WAYLAND_DISPLAY=$WAYLAND_DISPLAY) (output -> journal tag jellyby-mpv)"
 echo "mpv launched (pid $MPV_PID) for $APP"
 # Detect an immediate crash (exit within ~1s of launch) and log it — exit 0
 # ("launched") must not hide a player that died on startup.
@@ -211,42 +157,6 @@ sleep 1
 if ! kill -0 "$MPV_PID" 2>/dev/null; then
   wait "$MPV_PID" || mpv_rc=$?
   plog "ERROR mpv exited rc=$mpv_rc (see jellyby-mpv journal)"
-fi
-
-# Detached kiosk-restore trap (armed only when we actually stopped kiosk+X):
-# wait on the known child pid — on zero3 the player binary is jellyby-mpv, so
-# `pgrep -x mpv` would miss it; the child pid is exact for both. Then restart
-# X + kiosk with per-step rc logging and an is-active verification. Runs
-# independently of this shell / the SSH session dying.
-if [ "$STOPPED" = "1" ]; then
-  RESTORE_LOG="${XDG_RUNTIME_DIR:-/tmp}/jellyby-play-restore.log"
-  # shellcheck disable=SC2016  # intentional: the inner single quotes are literal text inside the sh -c payload, not shell syntax
-  nohup sh -c '
-    MPV_PID='"$MPV_PID"'
-    MPV_IPC_SOCKET="'"$MPV_IPC_SOCKET"'"
-    jlog() {
-      if command -v systemd-cat >/dev/null 2>&1; then
-        printf "[play] %s\n" "$*" | systemd-cat -t jellyby-play 2>/dev/null || echo "[play] $*" >&2
-      else
-        echo "[play] $*" >&2
-      fi
-    }
-    jlog "restore: trap armed, waiting for mpv pid $MPV_PID to exit"
-    while kill -0 "$MPV_PID" 2>/dev/null; do sleep 2; done
-    jlog "restore: mpv pid $MPV_PID exited, restarting jellyby-x"
-    rm -f "$MPV_IPC_SOCKET" 2>/dev/null || true
-    sudo -n systemctl start jellyby-x; rc=$?
-    jlog "restore: systemctl start jellyby-x rc=$rc"
-    sleep 3
-    sudo -n systemctl start jellyby-kiosk; rc=$?
-    jlog "restore: systemctl start jellyby-kiosk rc=$rc"
-    if systemctl is-active --quiet jellyby-kiosk; then
-      jlog "restore: jellyby-kiosk is active, launcher restored"
-    else
-      jlog "restore: WARN jellyby-kiosk NOT active after start"
-    fi
-  ' >>"$RESTORE_LOG" 2>&1 &
-  plog "restore trap armed (pid $!) for mpv pid=$MPV_PID"
 fi
 
 # mpv reads the playlist at startup; give it a moment before wiping the key
