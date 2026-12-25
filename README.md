@@ -43,10 +43,10 @@ boot the Pi on HDMI0 + Ethernet, then
 
 | | Raspberry Pi 4 | Radxa ZERO 3E / 3W (experimental) |
 |---|---|---|
-| Status | supported, tested on `main` (X11 build); the `alternate` Wayland build is **not yet hardware-proven** | **supported on `main` — verified on ZERO 3E (2026-12-08)** (X11 build); the `alternate` Wayland build is a well-formed spike, **not yet hardware-proven** (cage + Chromium ozone-wayland + true zero-copy rkmpp on the RK3566 vendor kernel are all unverified) |
+| Status | supported, tested on `main` (X11 build); the `alternate` Wayland build is **untested on this board** | **supported on `main` — verified on ZERO 3E (2026-12-08)** (X11 build); the `alternate` Wayland build runs on a ZERO 3E since 2026-12-25 (launcher, 1080p/4K 10-bit HEVC and HDR10 checked; early test build) |
 | Base OS | Raspberry Pi OS Lite 64-bit | Armbian, **vendor (6.1) kernel** |
 | Display stack | **Wayland: cage kiosk compositor** (this branch) — X11 on `main` | **Wayland: cage kiosk compositor** (this branch) — X11 + bare-DRM hack on `main` |
-| HEVC hardware decode | rpivid via v4l2-request (Pi OS's mpv), `hwdec=drm` | Rockchip MPP — needs an **MPP-enabled mpv** (see below); `hwdec=rkmpp` = true zero-copy under Wayland |
+| HEVC hardware decode | rpivid via v4l2-request (Pi OS's mpv), `hwdec=drm` | Rockchip MPP — needs an **MPP-enabled mpv** (see below); `hwdec=rkmpp`, frames converted to 8-bit NV12 on the RGA chip (no CPU copy) |
 | HDMI-CEC | `/dev/cec0` (vc4-kms) | `/dev/cec0` (dw-hdmi) present & `cec-kbd` active (verified 2026-12-08 on the X11 build) |
 | Boot config | `config.txt` (written by `setup.sh`) | `/boot/armbianEnv.txt` (left as shipped) |
 | Image | `jellyby-pi4.img.xz`, Imager, PINN | `jellyby-zero3.img.xz` (flash with Etcher / `dd`) |
@@ -86,8 +86,8 @@ compositor — point `jellyby-wayland.service` at `labwc` with an autostart that
 execs `wayland-session.sh` instead of swapping the whole stack.
 Chromium is a Wayland client (`--ozone-platform=wayland`), and mpv is too —
 so there is no DRM handoff, no bare-KMS mode, no input-forward shim: on the
-ZERO 3 `hwdec=rkmpp` gets true zero-copy because the compositor passes the
-MPP dmabuf planes, and the CEC remote reaches mpv through libinput like any
+ZERO 3 `hwdec=rkmpp` frames stay in dmabufs (the RGA chip converts them to
+NV12, which the GPU can import), and the CEC remote reaches mpv through libinput like any
 Wayland client. (On `main` this is the old X11 stack: Xorg + openbox +
 unclutter + a bare-DRM mpv hack with an IPC input forwarder.)
 

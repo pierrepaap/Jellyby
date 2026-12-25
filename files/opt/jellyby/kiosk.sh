@@ -2,7 +2,7 @@
 # Launch the kiosk browser against the local Jellyby launcher, as a Wayland
 # client of the cage compositor (jellyby-wayland.service -> wayland-session.sh
 # -> this script). cage owns KMS and forces this single surface fullscreen
-# (and draws no cursor on a pointer-less TV), so there is no X-readiness wait,
+# (and shows a transparent cursor), so there is no X-readiness wait,
 # no openbox, no unclutter, no xdotool any more.
 #
 # Sandbox stays ENABLED (the launcher loads remote web UIs). On Pi OS Bookworm

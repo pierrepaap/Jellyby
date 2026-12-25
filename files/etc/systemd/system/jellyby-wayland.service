@@ -31,14 +31,13 @@ Environment=XDG_RUNTIME_DIR=/run/jellyby-wayland
 RuntimeDirectory=jellyby-wayland
 RuntimeDirectoryMode=0700
 # cage forces the single surface fullscreen, so no openbox/window manager is
-# needed. cage draws a cursor only while a pointer device exists; on zero3 the
-# udev rules drop the bogus pointer tag of dw_hdmi (no cursor without a
-# pointer) — that replaces the old unclutter-xfixes; cage 0.2.0 (Debian
-# Trixie) has no cursor-hide flag, and its -s flag means 'allow VT switching',
-# which a locked kiosk does not want, so it is intentionally NOT passed.
+# needed. cage 0.2.0 has no hide-cursor flag (its -s means 'allow VT switching',
+# so it is NOT passed) and drew an arrow mid-screen on the ZERO 3, so point it
+# at a cursor theme that contains only a transparent 1x1 image.
 # Seat access comes from seatd (Debian runs it as 'seatd -g video', and media
 # is in video): cage gets DRM master + libinput through it, so this system
 # service needs no logind session.
+Environment=XCURSOR_PATH=/opt/jellyby/cursors
 ExecStart=/usr/bin/cage -- /opt/jellyby/wayland-session.sh
 Restart=always
 RestartSec=2

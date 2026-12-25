@@ -53,9 +53,9 @@ which requires `dtoverlay=vc4-kms-v3d` and `gpu_mem=256` in `config.txt`
 - Playing (`POST /api/media/play`) resolves a **direct-play** URL
   (`/Videos/{id}/stream?static=true`, original file) and starts mpv as a
   Wayland client of the **cage kiosk compositor** (`jellyby-wayland.service`)
-  with `/opt/jellyby/mpv/mpv.conf` (`vo=gpu-next`, `gpu-context=wayland`,
+  with `/opt/jellyby/mpv/mpv.conf` (`gpu-context=wayland`,
   fullscreen) plus the board's hwdec profile `board.conf` (`drm` on Pi 4,
-  `rkmpp` — true zero-copy — on ZERO 3). The
+  `rkmpp` with `vo=gpu` and an RGA conversion to 8-bit NV12 on ZERO 3). The
   URL is passed via a 0600 playlist file, never on the command line.
 - Credentials live in `/etc/jellyby/players.json`, keyed by app name (edit over
   SSH). After the first login the AccessToken + UserId are stored there and
