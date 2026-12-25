@@ -299,7 +299,7 @@ jobs:
       - name: Package jellyby-mpv .deb
         run: |
           set -eux
-          VERSION="0.40.0+rkmpp$(date -u +%Y%m%d)"
+          VERSION="0.40.0+rkmpp$(date -u +%Y%m%d.%H%M)"  # minutes: two builds a day must not share a version, or apt keeps the old one
           echo "DEB_VERSION=$VERSION" >> "$GITHUB_ENV"
           ARCH=arm64
           PKGDIR=pkgroot
