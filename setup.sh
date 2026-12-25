@@ -106,6 +106,9 @@ if [[ "$BOARD" == "zero3" ]]; then
         debs+=("$src")
       fi
     done
+    # A previous run holds jellyby-mpv (below); apt-get -y refuses to change a
+    # held package, so release just that one before upgrading it.
+    apt-mark unhold jellyby-mpv >/dev/null 2>&1 || true
     apt-get install -y "${debs[@]}"
     # The self-contained HW-decode build is package 'jellyby-mpv' (installs
     # under /opt/jellyby-mpv, exposes /usr/bin/jellyby-mpv; play.sh prefers it
