@@ -50,12 +50,12 @@ fi
 case "$BOARD" in pi4|zero3) ;; *) echo "unsupported JELLYBY_BOARD: $BOARD"; exit 1 ;; esac
 echo "==> Board: $BOARD"
 
-# jellyby-mpv-input is zero3-only: it bridges the CEC virtual keyboard into
-# mpv's IPC socket on the zero3 direct-DRM path. pi4 must not get the unit.
-SERVICES=(jellyby-web jellyby-x jellyby-kiosk cec-kbd readsb)
-if [[ "$BOARD" == "zero3" ]]; then
-  SERVICES+=(jellyby-mpv-input)
-fi
+# One Wayland compositor unit hosts the whole display stack + kiosk
+# (jellyby-wayland.service runs cage, which execs wayland-session.sh ->
+# kiosk.sh). It replaces the old jellyby-x + jellyby-kiosk pair, and the
+# zero3-only jellyby-mpv-input forwarder is gone too (mpv under Wayland reads
+# the CEC keyboard through the compositor's libinput like any client).
+SERVICES=(jellyby-web jellyby-wayland cec-kbd readsb)
 
 echo "==> Updating package lists"
 export DEBIAN_FRONTEND=noninteractive
@@ -176,14 +176,13 @@ fi
 install -d /etc/X11/xorg.conf.d
 install -m 644 "$FILES/etc/X11/xorg.conf.d/99-jellyby.conf" /etc/X11/xorg.conf.d/99-jellyby.conf
 
-# jellyby-mpv-input: bridges the CEC virtual keyboard into mpv's IPC socket on
-# the zero3 direct-DRM path (mpv on bare DRM-KMS has no input backend of its
-# own, so remote keys would be dead during zero-copy playback). zero3 only.
-if [[ "$BOARD" != "zero3" && "${JELLYBY_OFFLINE:-0}" != "1" ]]; then
-  # Defensive: an older setup.sh installed the zero3-only unit on every board.
-  systemctl disable --now jellyby-mpv-input 2>/dev/null || true
-  rm -f /etc/systemd/system/jellyby-mpv-input.service
+# Defensive: older setup.sh installed the X11 units (jellyby-x, jellyby-kiosk)
+# and the zero3-only jellyby-mpv-input unit; disable + remove them so an
+# upgraded board never tries to start a unit whose files are gone.
+if [[ "${JELLYBY_OFFLINE:-0}" != "1" ]]; then
+  systemctl disable --now jellyby-x jellyby-kiosk jellyby-mpv-input 2>/dev/null || true
 fi
+rm -f /etc/systemd/system/jellyby-x.service /etc/systemd/system/jellyby-kiosk.service /etc/systemd/system/jellyby-mpv-input.service
 for unit in "${SERVICES[@]}"; do
   install -m 644 "$FILES/etc/systemd/system/$unit.service" "/etc/systemd/system/$unit.service"
 done

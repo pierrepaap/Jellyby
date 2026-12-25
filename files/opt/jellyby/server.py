@@ -8,8 +8,8 @@ Serves the kiosk UI from /opt/jellyby/www and a small API on 127.0.0.1:8901:
   POST /api/config       -> replace app list (typed entries, see validate_apps)
   GET  /api/status       -> systemd state of the Jellyby services + release version
   POST /api/launch       -> {"name": ...} launch an app (mpv tile -> native MPV on
-                            DISPLAY :0 via play.sh; browser tile or mpv fallback
-                            -> caller opens the browser tab)
+                            the Wayland compositor via play.sh; browser tile or
+                            mpv fallback -> caller opens the browser tab)
   GET  /api/network      -> current network state (nmcli on pi4, ip/netplan on zero3)
   POST /api/network      -> apply dhcp|static config via netapply.sh
                             (sudo nmcli on pi4, sudo netplan on zero3)
@@ -88,7 +88,7 @@ IFACE_RE = re.compile(r"^[A-Za-z0-9._-]{1,15}$")
 APP_TYPES = ("mpv", "browser")
 APP_SERVERS = ("jellyfin", "emby", "plex", "url")
 MPV_SERVERS = ("jellyfin", "emby")  # only these have a stdlib-resolvable stream API
-SERVICES = ("readsb", "cec-kbd", "jellyby-web", "jellyby-x", "jellyby-kiosk")
+SERVICES = ("readsb", "cec-kbd", "jellyby-web", "jellyby-wayland")
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",

@@ -1,6 +1,9 @@
 [Unit]
 Description=Jellyby CEC remote to keyboard daemon
-After=jellyby-x.service
+# Under Wayland the compositor (jellyby-wayland) owns libinput, so cec-kbd no
+# longer needs the X server — but ordering after it keeps the startup order
+# deterministic on both display stacks.
+After=jellyby-wayland.service
 
 # Crash-loop visibility (2026-12-12 phase-2 batch 2, audit item #8):
 # allow up to 5 starts per 60s before systemd parks the unit as failed;

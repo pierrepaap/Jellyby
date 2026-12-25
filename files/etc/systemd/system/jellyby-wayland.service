@@ -1,0 +1,36 @@
+[Unit]
+Description=Jellyby Wayland kiosk compositor (cage) — owns KMS and hosts the kiosk browser
+# Replaces jellyby-x.service + jellyby-kiosk.service from the X11 stack: one
+# single-app compositor owns the display and runs wayland-session.sh ->
+# kiosk.sh (Chromium --kiosk --ozone-platform=wayland). mpv joins as an
+# ordinary Wayland client, so no DRM handoff, no TTY switch, no input shim.
+Wants=jellyby-web.service seatd.service
+After=jellyby-web.service seatd.service systemd-user-sessions.service
+
+# Crash-loop visibility (same policy as the other Jellyby units): allow up to
+# 5 starts per 60s before systemd parks the unit as failed; the transition is
+# logged by systemd itself and visible via systemctl status / journalctl.
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=media
+Group=media
+Environment=HOME=/home/media
+# cage creates its wayland-0 socket here; clients (kiosk.sh, mpv via play.sh)
+# find it through XDG_RUNTIME_DIR + WAYLAND_DISPLAY. media owns this dir 0700.
+Environment=XDG_RUNTIME_DIR=/run/jellyby-wayland
+RuntimeDirectory=jellyby-wayland
+RuntimeDirectoryMode=0700
+# -s: hide the cursor (remote-only TV kiosk, no pointer attached) — replaces
+# the old unclutter-xfixes. cage forces the single surface fullscreen, so no
+# openbox/window manager is needed either.
+# Seat access on Armbian minimal comes from seatd (media is in the 'seat'
+# group, see setup.sh): cage gets DRM master + libinput through it, no logind.
+ExecStart=/usr/bin/cage -s -- /opt/jellyby/wayland-session.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
