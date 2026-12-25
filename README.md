@@ -1,5 +1,13 @@
 # Jellyby
 
+> **Branch note:** the `alternate` branch is the **Wayland kiosk port** — a
+> breaking replacement of the whole X11 display stack (Xorg + openbox +
+> unclutter + the zero3 bare-DRM hack) with a single-app **Wayland compositor
+> (cage)**. The two branches are mutually incompatible: flash the X11 build
+> from `main` or the Wayland build from `alternate`, never mix files between
+> them. On `main` everything below describes the X11 stack; on `alternate` the
+> display stack is Wayland (see the Architecture section on that branch).
+
 A small appliance image for the **Raspberry Pi 4** (and, experimentally, the
 **Radxa ZERO 3E/3W**) that boots straight into a
 fullscreen launcher for your **Jellyfin**, **Emby** and **Plex** (or any other

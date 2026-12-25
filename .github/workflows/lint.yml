@@ -2,7 +2,7 @@ name: lint
 
 on:
   push:
-    branches: [main]
+    branches: [main, alternate]   # alternate = Wayland (breaking) port branch
     tags: ['v*']
   pull_request:
 

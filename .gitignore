@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+
+# test-run artifacts (python unittest temp dirs)
+.openclaw/
