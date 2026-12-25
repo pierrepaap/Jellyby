@@ -101,16 +101,17 @@ else
 fi
 
 for f in \
+  /usr/bin/cage \
+  /usr/bin/seatd \
   /usr/local/bin/cec-kbd \
   /usr/local/bin/readsb \
   /usr/local/bin/readsb-wrapper \
   /usr/bin/mpv \
-  /usr/bin/openbox \
-  /usr/bin/xset \
   /usr/local/share/jellyby/readsb-rtlsdr \
   /etc/modprobe.d/jellyby-rtlsdr.conf \
   /opt/jellyby/server.py \
   /opt/jellyby/kiosk.sh \
+  /opt/jellyby/wayland-session.sh \
   /opt/jellyby/play.sh \
   /opt/jellyby/resolve_stream.py \
   /opt/jellyby/netapply.sh \
@@ -124,18 +125,31 @@ for f in \
   /etc/jellyby/cec-keymap.conf \
   /etc/jellyby/players.json \
   /etc/sudoers.d/jellyby \
-  /etc/X11/xorg.conf.d/99-jellyby.conf \
   /etc/default/readsb; do
   check "installed: $f" sudo test -e "$MNT$f"
 done
 
-for s in jellyby-web jellyby-x jellyby-kiosk cec-kbd readsb; do
+# Wayland stack asserts: the compositor + wrapper must be present/executable,
+# and the X11 stack must be GONE entirely (this branch is breaking — no Xorg,
+# no xorg.conf, no jellyby-x unit, no DRM sudoers, no mpv input forwarder).
+check "wayland-session.sh is executable" sudo test -x "$MNT/opt/jellyby/wayland-session.sh"
+check "NO Xorg binary"                  sudo test ! -e "$MNT/usr/bin/Xorg"
+check "NO /etc/X11 xorg config"          sudo test ! -e "$MNT/etc/X11"
+check "NO jellyby-x unit"                sudo test ! -e "$MNT/etc/systemd/system/jellyby-x.service"
+check "NO jellyby-kiosk unit"            sudo test ! -e "$MNT/etc/systemd/system/jellyby-kiosk.service"
+check "NO jellyby-mpv-input unit"        sudo test ! -e "$MNT/etc/systemd/system/jellyby-mpv-input.service"
+check "NO mpv_input_forward.py"          sudo test ! -e "$MNT/opt/jellyby/mpv_input_forward.py"
+check "NO sudoers jellyby-drm"           sudo test ! -e "$MNT/etc/sudoers.d/jellyby-drm"
+
+for s in jellyby-web jellyby-wayland cec-kbd readsb; do
   check "service enabled: $s" sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/$s.service"
 done
+check "service enabled: seatd" sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/seatd.service"
 check "ssh service enabled" sudo test -L "$MNT/etc/systemd/system/multi-user.target.wants/ssh.service"
 
 check "media user in video group" sudo grep -Eq "^video:[^:]*:[^:]*:([^,]*,)?media(,.*)?$" "$MNT/etc/group"
 check "media user in audio group" sudo grep -Eq "^audio:[^:]*:[^:]*:([^,]*,)?media(,.*)?$" "$MNT/etc/group"
+check "media user in seat group (seatd ACL)" sudo grep -Eq "^seat:[^:]*:[^:]*:([^,]*,)?media(,.*)?$" "$MNT/etc/group"
 # stat -c %U/%G would resolve names against the HOST passwd, not the image's,
 # so compare numeric uid/gid taken from the image's own passwd/group.
 MEDIA_UID=$(sudo sed -n 's/^media:[^:]*:\([0-9]*\):.*/\1/p' "$MNT/etc/passwd")

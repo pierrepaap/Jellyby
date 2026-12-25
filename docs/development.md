@@ -37,7 +37,8 @@ The launcher UI is plain files, so iterating on it never needs a new image:
    ```
 
    (The kiosk browser reloads the page from the local server; a
-   `sudo systemctl restart jellyby-kiosk` forces an immediate refresh.)
+   `sudo systemctl restart jellyby-wayland` forces an immediate refresh —
+   it restarts the cage compositor and with it the kiosk browser.)
 
 ## Image checks without booting
 

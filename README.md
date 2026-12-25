@@ -43,10 +43,11 @@ boot the Pi on HDMI0 + Ethernet, then
 
 | | Raspberry Pi 4 | Radxa ZERO 3E / 3W (experimental) |
 |---|---|---|
-| Status | supported, tested | **supported — verified on ZERO 3E (2026-12-08)**: image boot, board auto-detect, services, device perms, and `rkmpp` HW decode all confirmed (decode via `rkmpp-copy`). Still unverified end-to-end: CEC remote key mapping, HDMI audio routing (no default `asound.conf`), and on-screen zero-copy `--hwdec=rkmpp` playback via the kiosk |
+| Status | supported, tested on `main` (X11 build); the `alternate` Wayland build is **not yet hardware-proven** | **supported on `main` — verified on ZERO 3E (2026-12-08)** (X11 build); the `alternate` Wayland build is a well-formed spike, **not yet hardware-proven** (cage + Chromium ozone-wayland + true zero-copy rkmpp on the RK3566 vendor kernel are all unverified) |
 | Base OS | Raspberry Pi OS Lite 64-bit | Armbian, **vendor (6.1) kernel** |
-| HEVC hardware decode | rpivid via v4l2-request (Pi OS's mpv) | Rockchip MPP — needs an **MPP-enabled mpv** (see below) |
-| HDMI-CEC | `/dev/cec0` (vc4-kms) | `/dev/cec0` (dw-hdmi) present & `cec-kbd` active (verified 2026-12-08); remote key mapping still unconfirmed |
+| Display stack | **Wayland: cage kiosk compositor** (this branch) — X11 on `main` | **Wayland: cage kiosk compositor** (this branch) — X11 + bare-DRM hack on `main` |
+| HEVC hardware decode | rpivid via v4l2-request (Pi OS's mpv), `hwdec=drm` | Rockchip MPP — needs an **MPP-enabled mpv** (see below); `hwdec=rkmpp` = true zero-copy under Wayland |
+| HDMI-CEC | `/dev/cec0` (vc4-kms) | `/dev/cec0` (dw-hdmi) present & `cec-kbd` active (verified 2026-12-08 on the X11 build) |
 | Boot config | `config.txt` (written by `setup.sh`) | `/boot/armbianEnv.txt` (left as shipped) |
 | Image | `jellyby-pi4.img.xz`, Imager, PINN | `jellyby-zero3.img.xz` (flash with Etcher / `dd`) |
 | RAM | 2 GB+ | 1 GB works but is tight (Chromium + 4K mpv) — 2 GB+ preferred |
@@ -59,29 +60,40 @@ ZERO 3 install steps:
 ## Architecture
 
 ```
- remote --HDMI-CEC--> Pi 4
+ remote --HDMI-CEC--> Pi 4 / ZERO 3
                         │
  ┌──────────────────────┼────────────────────────────────────────────┐
- │ cec-kbd (/dev/cec* → /dev/uinput) → Xorg+openbox → Chromium kiosk  │
- │                                            │                       │
- │                       launcher: http://127.0.0.1:8901              │
- │                       server.py + www/ (tiles, browse, OSK)        │
- │                          │                         │               │
- │          type "mpv": play.sh → mpv (rpivid)   type "browser": tab  │
- │                          │                         │               │
- │                  Jellyfin / Emby API         Plex / any web UI     │
- └───────────────────────────────────────────────────────────────────┘
-
+ │ cec-kbd (/dev/cec* → /dev/uinput) → cage (Wayland kiosk compositor) │
+ │   │                    │ libinput reads the CEC keyboard          │
+ │   │            ┌───────┴──────────┐                              │
+ │   │            │ Chromium kiosk   │  launcher: http://127.0.0.1:8901
+ │   │            │ --ozone-platform │  server.py + www/ (tiles, browse)
+ │   │            │   =wayland       │        │                      │
+ │   │            └──────────────────┘  play.sh → mpv (Wayland client,│
+ │   │                                     │  hwdec=drm on pi4 /       │
+ │   │                                     │  rkmpp zero-copy zero3)   │
+ │   │            Jellyfin/Emby API    Plex / any web UI              │
+ └──────────────────────┼────────────────────────────────────────────┘
+                        │
  readsb (RTL-SDR) --beast:30005--> LAN --> remote host: tar1090 (docker)
 ```
+
+One compositor owns the display: **cage** (single-app kiosk, wlroots) runs as
+user `media` with seat access via **seatd** (Armbian minimal has no logind).
+Chromium is a Wayland client (`--ozone-platform=wayland`), and mpv is too —
+so there is no DRM handoff, no bare-KMS mode, no input-forward shim: on the
+ZERO 3 `hwdec=rkmpp` gets true zero-copy because the compositor passes the
+MPP dmabuf planes, and the CEC remote reaches mpv through libinput like any
+Wayland client. (On `main` this is the old X11 stack: Xorg + openbox +
+unclutter + a bare-DRM mpv hack with an IPC input forwarder.)
 
 | Piece | Service | Notes |
 |---|---|---|
 | Launcher UI + API | `jellyby-web` | `python3 /opt/jellyby/server.py`, bound to 127.0.0.1:8901 |
-| Display | `jellyby-x` | Xorg on `:0` |
-| Kiosk browser | `jellyby-kiosk` | Chromium `--kiosk`; shows the launcher and `browser`-type tiles |
-| Native player | on demand | system `mpv` fullscreen on `:0`, started by `/opt/jellyby/play.sh` |
-| CEC remote → keyboard | `cec-kbd` | small C daemon on the kernel CEC API (`/dev/cec*`), injects keys via uinput |
+| Display + kiosk | `jellyby-wayland` | `cage -s` → `wayland-session.sh` → `kiosk.sh` (Chromium `--kiosk --ozone-platform=wayland`) |
+| Native player | on demand | system `mpv` fullscreen as a Wayland client, started by `/opt/jellyby/play.sh` |
+| Seat access | `seatd` | daemon giving `media` (group `seat`) DRM master + libinput |
+| CEC remote → keyboard | `cec-kbd` | small C daemon on the kernel CEC API (`/dev/cec*`), injects keys via uinput; the compositor's libinput delivers them |
 | ADS-B receiver | `readsb` | options in `/etc/default/readsb` |
 | SSH | `ssh` | enabled |
 
@@ -106,14 +118,13 @@ ZERO 3 install steps:
 ```
 setup.sh                       provisioning (on the Pi as root, or in the CI chroot)
 files/                         installed into / by setup.sh
-  etc/systemd/system/          service units (jellyby-web/-x/-kiosk, cec-kbd, readsb)
+  etc/systemd/system/          service units (jellyby-web/-wayland, cec-kbd, readsb)
   etc/jellyby/                 apps.json, players.json, cec-keymap.conf
   etc/sudoers.d/jellyby        the kiosk user's allowed privileged commands
   etc/udev/rules.d/            Rockchip decoder/CEC device permissions (ZERO 3 only)
-  etc/X11/xorg.conf.d/         Xorg config
   etc/default/readsb           readsb options
   opt/jellyby/                 server.py, mediaclient.py, resolve_stream.py, play.sh,
-                               netapply.sh, kiosk.sh, cec_kbd.c, www/ (launcher UI),
+                               netapply.sh, kiosk.sh, wayland-session.sh, cec_kbd.c, www/ (launcher UI),
                                mpv/ (mpv.conf + board-pi4.conf / board-zero3.conf hwdec profiles)
   usr/local/bin/               readsb-wrapper.sh
 scripts/

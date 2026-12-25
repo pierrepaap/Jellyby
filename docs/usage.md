@@ -51,9 +51,11 @@ which requires `dtoverlay=vc4-kms-v3d` and `gpu_mem=256` in `config.txt`
 - Posters are proxied through `/api/media/poster`, so the auth token never
   reaches the UI.
 - Playing (`POST /api/media/play`) resolves a **direct-play** URL
-  (`/Videos/{id}/stream?static=true`, original file) and starts mpv with
-  `/opt/jellyby/mpv/mpv.conf` (`vo=gpu`, fullscreen) plus the board's hwdec
-  profile `board.conf` (`drm` on Pi 4, `rkmpp` on ZERO 3). The
+  (`/Videos/{id}/stream?static=true`, original file) and starts mpv as a
+  Wayland client of the **cage kiosk compositor** (`jellyby-wayland.service`)
+  with `/opt/jellyby/mpv/mpv.conf` (`vo=gpu-next`, `gpu-context=wayland`,
+  fullscreen) plus the board's hwdec profile `board.conf` (`drm` on Pi 4,
+  `rkmpp` — true zero-copy — on ZERO 3). The
   URL is passed via a 0600 playlist file, never on the command line.
 - Credentials live in `/etc/jellyby/players.json`, keyed by app name (edit over
   SSH). After the first login the AccessToken + UserId are stored there and
@@ -101,13 +103,14 @@ remote's keys to it.
 
 If powering the projector/TV off and on leaves it on **"no input"** until you
 replug the HDMI cable, the Pi stopped driving the port when the display slept.
-Xorg blanking is already disabled, so the cause is HDMI hotplug under the
-full-KMS driver: the legacy `hdmi_force_hotplug=1` is **ignored** by
-`vc4-kms-v3d`, and this image sets `disable_fw_kms_setup=1`. The KMS-correct fix
-is a kernel cmdline `video=` parameter whose trailing `e` forces the connector
-enabled regardless of hotplug. New images set this automatically; on an existing
-install add it once (adjust the mode to your projector; `1920x1080@60` is a safe
-default) and reboot:
+Screen blanking is already off (the cage compositor does not blank), so the
+cause is HDMI hotplug under the full-KMS driver: the legacy
+`hdmi_force_hotplug=1` is **ignored** by `vc4-kms-v3d`, and this image sets
+`disable_fw_kms_setup=1`. The KMS-correct fix is a kernel cmdline `video=`
+parameter whose trailing `e` forces the connector enabled regardless of
+hotplug. New images set this automatically; on an existing install add it once
+(adjust the mode to your projector; `1920x1080@60` is a safe default) and
+reboot:
 
 ```bash
 # append to the SINGLE line in /boot/firmware/cmdline.txt, then reboot
