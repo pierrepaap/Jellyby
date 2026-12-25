@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Jellyby setup: turn a fresh Raspberry Pi OS Lite (64-bit) or Armbian
-# (Radxa ZERO 3E/3W, vendor kernel) into the Jellyby appliance (kiosk media
-# launcher + CEC remote + readsb).
+# (Radxa ZERO 3E/3W, vendor kernel) into the Jellyby appliance (Wayland kiosk
+# media launcher + CEC remote + readsb). The display stack is a single-app
+# Wayland compositor (cage) — no X11 anywhere on this branch.
 #
 # Board: auto-detected from the device tree; override with
 #   JELLYBY_BOARD=pi4|zero3   (required in CI chroot builds)
@@ -67,12 +68,14 @@ if ! apt-cache show "$CHROMIUM_PKG" >/dev/null 2>&1; then
 fi
 
 echo "==> Installing packages (browser: $CHROMIUM_PKG)"
+# Display stack: cage (single-app kiosk compositor, wlroots) + seatd for seat
+# access on Armbian minimal (no logind there). Chromium needs no extra package
+# for Wayland (ozone is built in); mesa/gbm come in via mpv. libinput-bin is
+# the CLI for debugging input devices under the compositor.
 apt-get install -y \
   "$CHROMIUM_PKG" \
   mpv \
-  xserver-xorg xserver-xorg-input-libinput xserver-xorg-video-fbdev \
-  x11-xserver-utils openbox \
-  unclutter-xfixes \
+  cage seatd libinput-bin \
   openssh-server sudo \
   git make gcc pkg-config linux-libc-dev \
   v4l-utils \
@@ -127,10 +130,14 @@ if ! id media >/dev/null 2>&1; then
   done
   useradd --create-home --shell /bin/bash --uid "$MEDIA_UID" --user-group media
 fi
-# mpv needs the GPU (renderD128) and the hardware decoder nodes: rpivid V4L2
-# on the Pi, /dev/mpp_service + /dev/rga + /dev/dma_heap on Rockchip (the udev
-# rule installed below puts those in the video group).
-usermod -aG video,audio media
+# The Wayland compositor (cage) needs KMS + libinput seat access: on Armbian
+# minimal that comes from seatd, whose ACL group is 'seat' (logind would use
+# its own seat0 session instead — not present on minimal images). mpv needs
+# the GPU (renderD128) and the hardware decoder nodes: rpivid V4L2 on the Pi,
+# /dev/mpp_service + /dev/rga + /dev/dma_heap on Rockchip (the udev rule
+# installed below puts those in the video group). 'input' is belt-and-braces
+# for direct evdev access if seatd is ever bypassed.
+usermod -aG video,audio,seat,input media
 getent group render >/dev/null && usermod -aG render media
 
 echo "==> Installing Jellyby files"
@@ -161,20 +168,11 @@ if [[ "$BOARD" == "zero3" ]]; then
   install -d /etc/udev/rules.d
   install -m 644 "$FILES/etc/udev/rules.d/99-jellyby-rockchip.rules" /etc/udev/rules.d/99-jellyby-rockchip.rules
 fi
-chmod 755 /opt/jellyby/kiosk.sh /opt/jellyby/server.py /opt/jellyby/play.sh /opt/jellyby/resolve_stream.py /opt/jellyby/netapply.sh /opt/jellyby/mpv_input_forward.py
+chmod 755 /opt/jellyby/kiosk.sh /opt/jellyby/server.py /opt/jellyby/play.sh /opt/jellyby/resolve_stream.py /opt/jellyby/netapply.sh /opt/jellyby/wayland-session.sh
 
 install -m 755 "$FILES/usr/local/bin/readsb-wrapper.sh" /usr/local/bin/readsb-wrapper
 install -m 644 "$FILES/etc/default/readsb" /etc/default/readsb
 install -m 440 "$FILES/etc/sudoers.d/jellyby" /etc/sudoers.d/jellyby
-# zero3 direct-DRM zero-copy path: scoped sudoers so play.sh (running as the
-# unprivileged `media` user) may stop/start exactly the kiosk+X units around
-# bare-DRM mpv playback. Only needed on zero3 (pi4 has no direct-DRM branch);
-# installing it unconditionally is harmless — the unit actions simply exist.
-if [[ -f "$FILES/etc/sudoers.d/jellyby-drm" ]]; then
-  install -m 440 "$FILES/etc/sudoers.d/jellyby-drm" /etc/sudoers.d/jellyby-drm
-fi
-install -d /etc/X11/xorg.conf.d
-install -m 644 "$FILES/etc/X11/xorg.conf.d/99-jellyby.conf" /etc/X11/xorg.conf.d/99-jellyby.conf
 
 # Defensive: older setup.sh installed the X11 units (jellyby-x, jellyby-kiosk)
 # and the zero3-only jellyby-mpv-input unit; disable + remove them so an
@@ -219,8 +217,9 @@ if [[ ! -x /usr/local/bin/readsb || ! -f "$READSB_MARKER" ]]; then
 fi
 
 # Boot config (idempotent, also in chroot via JELLYBY_BOOT_DIR bind mount):
-# vc4-kms-v3d exposes the Pi 4 GPU + rpivid HEVC decoder to mpv and makes Xorg
-# modesetting GPU-accelerated; gpu_mem=256 for 4K decode headroom.
+# vc4-kms-v3d exposes the Pi 4 GPU + rpivid HEVC decoder and drives the HDMI
+# output through KMS — the same DRM/KMS stack the cage compositor sits on
+# (there is no Xorg any more); gpu_mem=256 for 4K decode headroom.
 ensure_boot_config() {
   local cfg="$1"
   [[ -f "$cfg" ]] || return 0
@@ -283,12 +282,14 @@ fi
 
 echo "==> Enabling services"
 if [[ "${JELLYBY_OFFLINE:-0}" == "1" ]]; then
-  systemctl enable ssh "${SERVICES[@]}"
+  # seatd is a plain daemon (no systemd needed in the chroot to enable it):
+  # it gets its enable symlink here and starts on first boot.
+  systemctl enable ssh seatd "${SERVICES[@]}"
   apt-get clean
   rm -rf /var/lib/apt/lists/* /opt/readsb-src
 else
   systemctl daemon-reload
-  systemctl enable --now ssh
+  systemctl enable --now ssh seatd
   systemctl enable --now "${SERVICES[@]}"
 fi
 
@@ -297,7 +298,9 @@ if [[ "${JELLYBY_OFFLINE:-0}" == "1" ]]; then
   echo "Jellyby setup complete (offline/image-build mode: services enabled, they start on first boot)."
 else
   echo "Jellyby setup complete."
-  echo "  - Reboot now (sudo reboot) to enter the kiosk: the launcher appears on HDMI."
+  echo "  - Reboot now (sudo reboot) to enter the kiosk: the launcher appears on HDMI"
+  echo "    (the cage Wayland compositor hosts the Chromium kiosk; mpv joins it as"
+  echo "    a normal Wayland client when you play a Jellyfin/Emby tile)."
   echo "  - Navigate with your projector remote (HDMI-CEC). Menu key = settings."
   echo "  - Add/edit your Emby / Jellyfin / Plex servers in the on-screen settings."
   echo "    Jellyfin/Emby tiles play natively in MPV (hardware HEVC decode); Plex/browser tiles open in Chromium."
