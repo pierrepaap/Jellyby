@@ -80,6 +80,10 @@ ZERO 3 install steps:
 
 One compositor owns the display: **cage** (single-app kiosk, wlroots) runs as
 user `media` with seat access via **seatd** (Armbian minimal has no logind).
+cage is in Debian Trixie (the Armbian base) as package `cage`; if a future
+base ever drops it, `labwc` (also in Trixie) is the fallback wlroots
+compositor — point `jellyby-wayland.service` at `labwc` with an autostart that
+execs `wayland-session.sh` instead of swapping the whole stack.
 Chromium is a Wayland client (`--ozone-platform=wayland`), and mpv is too —
 so there is no DRM handoff, no bare-KMS mode, no input-forward shim: on the
 ZERO 3 `hwdec=rkmpp` gets true zero-copy because the compositor passes the
@@ -90,7 +94,7 @@ unclutter + a bare-DRM mpv hack with an IPC input forwarder.)
 | Piece | Service | Notes |
 |---|---|---|
 | Launcher UI + API | `jellyby-web` | `python3 /opt/jellyby/server.py`, bound to 127.0.0.1:8901 |
-| Display + kiosk | `jellyby-wayland` | `cage -s` → `wayland-session.sh` → `kiosk.sh` (Chromium `--kiosk --ozone-platform=wayland`) |
+| Display + kiosk | `jellyby-wayland` | `cage` → `wayland-session.sh` → `kiosk.sh` (Chromium `--kiosk --ozone-platform=wayland`) |
 | Native player | on demand | system `mpv` fullscreen as a Wayland client, started by `/opt/jellyby/play.sh` |
 | Seat access | `seatd` | daemon giving `media` (group `seat`) DRM master + libinput |
 | CEC remote → keyboard | `cec-kbd` | small C daemon on the kernel CEC API (`/dev/cec*`), injects keys via uinput; the compositor's libinput delivers them |
