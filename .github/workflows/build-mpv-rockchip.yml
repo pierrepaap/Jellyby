@@ -80,6 +80,7 @@ jobs:
             python3 python3-pip \
             libdrm-dev \
             libx11-dev libxext-dev libxrandr-dev libxss-dev libxpresent-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
             libgbm-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev \
             libplacebo-dev \
             libdisplay-info-dev \
@@ -217,18 +218,32 @@ jobs:
             -Dlua=disabled \
             -Dgpl=true \
             -Degl=enabled \
+            -Dwayland=enabled \
+            -Degl-wayland=enabled \
             -Degl-x11=enabled \
             -Degl-drm=enabled \
             -Dgbm=enabled \
             -Ddrm=enabled \
             -Dx11=enabled \
             -Dc_link_args="-Wl,-rpath,\$ORIGIN/../lib -L$PREFIX/lib"
-          # mpv.conf uses gpu-context=x11egl on the board, so egl-x11 must be in
+          # The Jellyby 'alternate' kiosk runs mpv under the cage Wayland
+          # compositor with gpu-context=wayland, so wayland + egl-wayland MUST
+          # be enabled or that context does not exist in the binary and mpv
+          # cannot start on cage. egl-x11/x11 are kept as a build-time safety
+          # net (harmless; lets the same deb also run under an X11 session).
           ninja -C /tmp/mpv-build
           # Hard gate: the rkmpp feature MUST have been detected and the
           # standalone-device creator compiled in, else this candidate deb is
           # just unpatched stock mpv. Fail the build rather than ship that.
           grep -q '#define HAVE_RKMPP 1' /tmp/mpv-build/config.h
+          # Hard gate: the Wayland GL contexts MUST be compiled in, else mpv has
+          # no gpu-context=wayland and cannot run under the cage kiosk compositor
+          # (mpv.conf sets gpu-context=wayland on this branch). -Dwayland=enabled
+          # -Degl-wayland=enabled above already FAIL the meson setup step if the
+          # libwayland/egl-wayland deps are missing (enabled, not auto); this
+          # config.h assertion is belt-and-braces against a silent x11-only deb.
+          grep -q '#define HAVE_WAYLAND 1' /tmp/mpv-build/config.h
+          grep -q '#define HAVE_EGL_WAYLAND 1' /tmp/mpv-build/config.h
           ninja -C /tmp/mpv-build install
           ls -l "$PREFIX/bin/mpv" "$PREFIX/lib"/libmpv.so* || true
 
