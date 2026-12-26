@@ -1,0 +1,71 @@
+"""Which sources are streamed as-is and which the server must transcode."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "files", "opt", "jellyby"))
+import mediaclient  # noqa: E402
+
+
+def src(codec="hevc", w=1920, h=1080, depth=10, pix="yuv420p10le", **extra):
+    v = dict(Type="Video", Codec=codec, Width=w, Height=h, BitDepth=depth,
+             PixelFormat=pix, VideoRange="SDR", **{})
+    v.update(extra)
+    return {"MediaStreams": [{"Type": "Audio", "Codec": "aac"}, v]}
+
+
+H264 = dict(codec="h264", depth=8, pix="yuv420p")
+UHD = dict(w=3840, h=2160)
+
+
+class DirectPlay(unittest.TestCase):
+    def ok(self, board, source):
+        with tempfile.NamedTemporaryFile("w") as f:
+            f.write(board + "\n")
+            f.flush()
+            old = os.environ.get("JELLYBY_BOARD_FILE")
+            os.environ["JELLYBY_BOARD_FILE"] = f.name
+            try:
+                c = mediaclient.MediaClient("jellyfin", "http://127.0.0.1:1")
+                return c._board_can_direct_play(source)
+            finally:
+                if old is None:
+                    del os.environ["JELLYBY_BOARD_FILE"]
+                else:
+                    os.environ["JELLYBY_BOARD_FILE"] = old
+
+    def test_zero3_direct(self):
+        for s in (src(**H264), src(), src(**UHD), src(**H264, **UHD),
+                  src(codec="mpeg4", depth=8, pix="yuv420p"),
+                  src(codec="mpeg2video", depth=8, pix="yuv420p"),
+                  src(**UHD, VideoRange="HDR", VideoRangeType="HDR10"),
+                  src(**UHD, VideoRange="HDR", VideoRangeType="HDR10Plus"),
+                  src(**UHD, VideoRange="HDR", VideoRangeType="DOVIWithHDR10", DvProfile=8),
+                  src(**UHD, VideoRange="HDR 10", ExtendedVideoSubType="Hdr10"),
+                  src(**UHD, VideoRange="DolbyVision", ExtendedVideoType="DolbyVision",
+                      ExtendedVideoSubType="DoviProfile81")):
+            self.assertTrue(self.ok("zero3", s), s)
+
+    def test_zero3_transcoded(self):
+        for s in (src(codec="av1"), src(codec="msmpeg4v3", depth=8, pix="yuv420p"),
+                  src(codec="h264"), src(depth=12, pix="yuv420p12le"),
+                  src(pix="yuv422p10le"), src(w=7680, h=4320),
+                  src(BitDepth=None, codec="h264"), src(**H264, IsInterlaced=True),
+                  src(**UHD, VideoRange="HDR", VideoRangeType="DOVI", DvProfile=5),
+                  src(**UHD, VideoRange="DolbyVision", ExtendedVideoSubType="DoviProfile50"),
+                  src(**UHD, VideoRange="DolbyVision"),
+                  {"MediaStreams": []}):
+            self.assertFalse(self.ok("zero3", s), s)
+
+    def test_other_boards_unchanged(self):
+        self.assertTrue(self.ok("pi4", src(**H264)))
+        self.assertTrue(self.ok("pi4", src(**H264, IsInterlaced=True)))
+        self.assertTrue(self.ok("pi4", src(depth=8, pix="yuv420p")))
+        for s in (src(), src(**H264, **UHD),
+                  src(depth=8, pix="yuv420p", VideoRange="HDR", VideoRangeType="HDR10")):
+            self.assertFalse(self.ok("pi4", s), s)
+
+
+if __name__ == "__main__":
+    unittest.main()

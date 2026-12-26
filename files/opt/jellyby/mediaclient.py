@@ -15,6 +15,7 @@ POST /Sessions/Playing{,/Progress,/Stopped} so "resume" syncs everywhere).
 import collections
 import http.client
 import json
+import os
 import queue
 import ssl
 import sys
@@ -194,6 +195,15 @@ class MediaError(Exception):
 
 
 ITEM_FIELDS = "SeriesId,ProductionYear,CommunityRating"
+
+
+def _read_board():
+    """Board marker written by setup.sh ("pi4"/"zero3"), "" if unknown."""
+    try:
+        with open(os.environ.get("JELLYBY_BOARD_FILE", "/etc/jellyby/board")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 
 def _norm_item(it):
@@ -537,19 +547,25 @@ class MediaClient:
 
     # ---- play -----------------------------------------------------------
 
-    # The Radxa ZERO 3E (RK3566) HW decoder (Rockchip MPP via jellyby-mpv
-    # rkmpp-copy) reliably HARDWARE-decodes only 8-bit H.264/HEVC up to 1080p
-    # SDR. On this board the rkmpp-copy path CANNOT copy back 10-bit frames
-    # ("Could not copy back hardware decoded frame") so every 10-bit HEVC file
-    # -- which is most modern HEVC movies/TV -- silently falls to SOFTWARE
-    # decode on the 4x A55 @ 1 GB, i.e. unwatchably slow / stalling playback
-    # (the reported "insanely slow" movies). 4K and HDR make it worse. The fix
-    # is to let the SERVER transcode those sources to 8-bit H.264 <=1080p SDR
-    # (measured: HW-decodes at rkmpp-copy, ~10% CPU) while leaving already
-    # board-friendly sources on the fast zero-cost DIRECT-PLAY path.
-    HWDEC_MAX_WIDTH = 1920
-    HWDEC_MAX_HEIGHT = 1080
-    HWDEC_CODECS = ("h264", "hevc", "h265", "avc", "mpeg4", "vp8")
+    # What the board plays as-is (everything else is transcoded by the server):
+    # codec -> (max width, max height, max bit depth), 4:2:0 only.
+    #
+    # zero3 (RK3566, jellyby-mpv hwdec=rkmpp under Wayland): MPP decodes 10-bit
+    # and 4K, and the RGA filter in board-zero3.conf makes 10-bit displayable.
+    # No AV1 decoder on this chip, so AV1 stays with the server. mpeg4 is
+    # decoded by the CPU (see hwdec-codecs there), which is fine at its sizes.
+    # Other boards keep the older conservative limits (8-bit, 1080p, SDR).
+    DIRECT_ZERO3 = {
+        "h264": (4096, 2304, 8), "avc": (4096, 2304, 8),
+        "hevc": (4096, 2304, 10), "h265": (4096, 2304, 10),
+        "vp9": (4096, 2304, 10), "vp8": (1920, 1088, 8),
+        "mpeg4": (1920, 1088, 8), "mpeg2video": (1920, 1088, 8),
+    }
+    DIRECT_DEFAULT = {c: (1920, 1080, 8) for c in
+                      ("h264", "avc", "hevc", "h265", "mpeg4", "vp8")}
+    # Limits of the H.264 the server is asked to produce when it transcodes.
+    TRANSCODE_MAX_WIDTH = 1920
+    TRANSCODE_MAX_HEIGHT = 1080
 
     def _primary_video_stream(self, media_source):
         for s in (media_source.get("MediaStreams") or []):
@@ -558,31 +574,45 @@ class MediaClient:
         return {}
 
     def _board_can_direct_play(self, media_source):
-        """True only if THIS board's HW decoder can handle the source as-is.
-
-        Conservative: anything 10-bit, >1080p, HDR/Dolby Vision, or a codec the
-        MPP decoder does not cover is routed to the server transcoder instead.
-        """
+        """True only if THIS board plays the source smoothly as-is."""
+        zero3 = _read_board() == "zero3"
         v = self._primary_video_stream(media_source)
-        if not v:
+        limits = (self.DIRECT_ZERO3 if zero3 else self.DIRECT_DEFAULT).get(
+            str(v.get("Codec") or "").lower())
+        if limits is None:
             return False
-        codec = str(v.get("Codec") or "").lower()
-        if codec not in self.HWDEC_CODECS:
-            return False
-        bd = v.get("BitDepth")
-        if bd is not None and int(bd) > 8:
+        max_w, max_h, max_depth = limits
+        if zero3 and v.get("IsInterlaced"):
+            # The decoder deinterlaces to 50/60 fps, which the GPU cannot draw
+            # without dropping frames. Let the server deinterlace instead.
             return False
         pix = str(v.get("PixelFormat") or "").lower()
-        if "10" in pix or "12" in pix or "p010" in pix:
+        depth = int(v.get("BitDepth") or 0)
+        if not depth:
+            depth = 12 if "12" in pix else 10 if "10" in pix else 8
+        if depth > max_depth or "422" in pix or "444" in pix:
             return False
-        rng = str(v.get("VideoRange") or v.get("VideoRangeType") or "").upper()
-        if rng and rng not in ("SDR", ""):
-            return False  # HDR10 / HLG / Dolby Vision -> transcode to SDR
-        w, h = v.get("Width"), v.get("Height")
-        if w and int(w) > self.HWDEC_MAX_WIDTH:
+        if int(v.get("Width") or 0) > max_w or int(v.get("Height") or 0) > max_h:
             return False
-        if h and int(h) > self.HWDEC_MAX_HEIGHT:
-            return False
+        return self._range_ok(v, zero3)
+
+    @staticmethod
+    def _range_ok(v, hdr_ok):
+        """SDR always; HDR10/HLG only where mpv tone-maps hardware frames.
+
+        Dolby Vision is fine only with an HDR10/HLG/SDR base layer (profiles 7
+        and 8), which is what gets shown. Profile 5 has no such layer and would
+        come out green/purple, so it (and anything unclear) is transcoded.
+        """
+        kind = " ".join(str(v.get(k) or "") for k in (
+            "VideoRange", "VideoRangeType", "ExtendedVideoType",
+            "ExtendedVideoSubType")).lower().replace("_", "")
+        if "dovi" in kind or "dolby" in kind or v.get("DvProfile"):
+            base_layer = ("doviwith" in kind or "doviprofile7" in kind
+                          or "doviprofile8" in kind)
+            return hdr_ok and base_layer and "invalid" not in kind
+        if "hdr" in kind or "hlg" in kind:
+            return hdr_ok
         return True
 
     def _transcode_url(self, item_id, media_source_id, start_ticks):
@@ -605,9 +635,9 @@ class MediaClient:
                      "Property": "VideoBitDepth", "Value": "8",
                      "IsRequired": True},
                     {"Condition": "LessThanEqual", "Property": "Width",
-                     "Value": str(self.HWDEC_MAX_WIDTH), "IsRequired": True},
+                     "Value": str(self.TRANSCODE_MAX_WIDTH), "IsRequired": True},
                     {"Condition": "LessThanEqual", "Property": "Height",
-                     "Value": str(self.HWDEC_MAX_HEIGHT), "IsRequired": True},
+                     "Value": str(self.TRANSCODE_MAX_HEIGHT), "IsRequired": True},
                     {"Condition": "EqualsAny", "Property": "VideoRangeType",
                      "Value": "SDR", "IsRequired": False}]}],
         }}
@@ -626,11 +656,10 @@ class MediaClient:
     def resolve_stream(self, item_id):
         """Best playable URL for mpv on THIS board.
 
-        Fast path: board-friendly sources (8-bit H.264/HEVC <=1080p SDR) are
-        DIRECT-PLAYED unchanged -- the original file, zero server load, full
-        quality. Sources the RK3566 HW decoder cannot handle (10-bit, >1080p,
-        HDR) are negotiated as a server transcode to 8-bit H.264 <=1080p SDR so
-        mpv HW-decodes them instead of crawling in software. Returns
+        Sources this board handles itself (see DIRECT_ZERO3) are
+        DIRECT-PLAYED: the original file, no server load, full quality. The
+        rest (AV1, old DivX 3, Dolby Vision profile 5, ...) is negotiated as a
+        server transcode to 8-bit H.264 <=1080p SDR. Returns
         (url, start_ticks). Any api_key/token rides in the query string so
         mpv's plain HTTP GET is authorized; the caller keeps it out of argv.
         If probing/negotiation fails we fall back to direct-play rather than
