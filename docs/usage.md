@@ -51,9 +51,10 @@ which requires `dtoverlay=vc4-kms-v3d` and `gpu_mem=256` in `config.txt`
 - Posters are proxied through `/api/media/poster`, so the auth token never
   reaches the UI.
 - Playing (`POST /api/media/play`) streams the **original file** when the board
-  can play it. ZERO 3: H.264, HEVC and VP9 up to 4K, 10-bit, HDR10 and Dolby
-  Vision 7/8 (shown as SDR). The server transcodes the rest (AV1, interlaced
-  video, Dolby Vision 5, DivX 3); that stream is hardware-decoded as well.
+  can play it. ZERO 3: H.264, HEVC and VP9 up to 4K and 10-bit. The server
+  transcodes the rest (HDR and Dolby Vision, AV1, interlaced video, DivX 3);
+  that stream is hardware-decoded as well. HDR would play directly, but the
+  board overheats on it (`DIRECT_HDR_ZERO3` in `mediaclient.py`).
   Pi 4: 8-bit SDR up to 1080p. It starts mpv as a
   Wayland client of the **cage kiosk compositor** (`jellyby-wayland.service`)
   with `/opt/jellyby/mpv/mpv.conf` (`gpu-context=wayland`,

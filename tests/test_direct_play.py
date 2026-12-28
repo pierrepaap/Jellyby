@@ -17,6 +17,16 @@ def src(codec="hevc", w=1920, h=1080, depth=10, pix="yuv420p10le", **extra):
 
 H264 = dict(codec="h264", depth=8, pix="yuv420p")
 UHD = dict(w=3840, h=2160)
+HDR = (src(**UHD, VideoRange="HDR", VideoRangeType="HDR10"),
+       src(**UHD, VideoRange="HDR", VideoRangeType="HDR10Plus"),
+       src(**H264, VideoRange="HDR", VideoRangeType="HDR10"),
+       src(**UHD, VideoRange="HDR", VideoRangeType="DOVIWithHDR10", DvProfile=8),
+       src(**UHD, VideoRange="HDR 10", ExtendedVideoSubType="Hdr10"),
+       src(**UHD, VideoRange="DolbyVision", ExtendedVideoType="DolbyVision",
+           ExtendedVideoSubType="DoviProfile81"))
+DV5 = (src(**UHD, VideoRange="HDR", VideoRangeType="DOVI", DvProfile=5),
+       src(**UHD, VideoRange="DolbyVision", ExtendedVideoSubType="DoviProfile50"),
+       src(**UHD, VideoRange="DolbyVision"))
 
 
 class DirectPlay(unittest.TestCase):
@@ -38,13 +48,7 @@ class DirectPlay(unittest.TestCase):
     def test_zero3_direct(self):
         for s in (src(**H264), src(), src(**UHD), src(**H264, **UHD),
                   src(codec="mpeg4", depth=8, pix="yuv420p"),
-                  src(codec="mpeg2video", depth=8, pix="yuv420p"),
-                  src(**UHD, VideoRange="HDR", VideoRangeType="HDR10"),
-                  src(**UHD, VideoRange="HDR", VideoRangeType="HDR10Plus"),
-                  src(**UHD, VideoRange="HDR", VideoRangeType="DOVIWithHDR10", DvProfile=8),
-                  src(**UHD, VideoRange="HDR 10", ExtendedVideoSubType="Hdr10"),
-                  src(**UHD, VideoRange="DolbyVision", ExtendedVideoType="DolbyVision",
-                      ExtendedVideoSubType="DoviProfile81")):
+                  src(codec="mpeg2video", depth=8, pix="yuv420p")):
             self.assertTrue(self.ok("zero3", s), s)
 
     def test_zero3_transcoded(self):
@@ -52,11 +56,24 @@ class DirectPlay(unittest.TestCase):
                   src(codec="h264"), src(depth=12, pix="yuv420p12le"),
                   src(pix="yuv422p10le"), src(w=7680, h=4320),
                   src(BitDepth=None, codec="h264"), src(**H264, IsInterlaced=True),
-                  src(**UHD, VideoRange="HDR", VideoRangeType="DOVI", DvProfile=5),
-                  src(**UHD, VideoRange="DolbyVision", ExtendedVideoSubType="DoviProfile50"),
-                  src(**UHD, VideoRange="DolbyVision"),
                   {"MediaStreams": []}):
             self.assertFalse(self.ok("zero3", s), s)
+
+    def test_zero3_hdr_goes_to_the_server(self):
+        for s in HDR + DV5:
+            self.assertFalse(self.ok("zero3", s), s)
+
+    def test_zero3_hdr_switch(self):
+        old = mediaclient.MediaClient.DIRECT_HDR_ZERO3
+        mediaclient.MediaClient.DIRECT_HDR_ZERO3 = True
+        try:
+            for s in HDR:
+                self.assertTrue(self.ok("zero3", s), s)
+                self.assertFalse(self.ok("pi4", s), s)
+            for s in DV5:
+                self.assertFalse(self.ok("zero3", s), s)
+        finally:
+            mediaclient.MediaClient.DIRECT_HDR_ZERO3 = old
 
     def test_other_boards_unchanged(self):
         self.assertTrue(self.ok("pi4", src(**H264)))

@@ -561,6 +561,12 @@ class MediaClient:
         "vp9": (4096, 2304, 10), "vp8": (1920, 1088, 8),
         "mpeg4": (1920, 1088, 8), "mpeg2video": (1920, 1088, 8),
     }
+    # HDR10/HLG/Dolby Vision also decode fine on zero3, but converting them to
+    # SDR keeps its GPU near full load: a 4K HDR film reached the 85 C throttle
+    # point after 4 minutes and then dropped more and more frames (2026-12-26,
+    # heatsink, open case). So the server converts HDR. With better cooling, set
+    # this to True to stream those files directly.
+    DIRECT_HDR_ZERO3 = False
     DIRECT_DEFAULT = {c: (1920, 1080, 8) for c in
                       ("h264", "avc", "hevc", "h265", "mpeg4", "vp8")}
     # Limits of the H.264 the server is asked to produce when it transcodes.
@@ -594,11 +600,11 @@ class MediaClient:
             return False
         if int(v.get("Width") or 0) > max_w or int(v.get("Height") or 0) > max_h:
             return False
-        return self._range_ok(v, zero3)
+        return self._range_ok(v, zero3 and self.DIRECT_HDR_ZERO3)
 
     @staticmethod
     def _range_ok(v, hdr_ok):
-        """SDR always; HDR10/HLG only where mpv tone-maps hardware frames.
+        """SDR always; HDR10/HLG only if hdr_ok (the board tone-maps it itself).
 
         Dolby Vision is fine only with an HDR10/HLG/SDR base layer (profiles 7
         and 8), which is what gets shown. Profile 5 has no such layer and would
