@@ -19,22 +19,18 @@ name: build-mpv-rockchip
 # libavutil 59, libavformat 61 — verified) and mpv 0.40.0 against it, inside a
 # debian:trixie container so glibc/sonames match the board exactly.
 #
-# Delivery:
-#   - every run uploads the .deb as a workflow artifact (14 days);
-#   - on a pushed tag it also attaches the .deb to the GitHub Release.
-# Trigger: manual (workflow_dispatch), on push to main (the feature branch was
-# merged 2026-12-08), and on tags matching mpv-v*.
+# Source: Pierre's mpv fork (mpv 0.40.0 + the rkmpp fixes), pinned below.
 #
-# Bump the pinned upstream versions by editing the env block below.
+# Delivery: the .deb is a workflow artifact (14 days). To publish it, attach it
+# to a release of the fork (github.com/pierrepaap/mpv, tag v0.40.0-rkmppN on the
+# commit it was built from) and update mpv-package.conf, which setup.sh and the
+# image build install from. Manual trigger only: nothing uses unpublished builds.
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    tags: ['mpv-v*']
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-mpv-rockchip-${{ github.ref }}
@@ -52,9 +48,10 @@ env:
   # ffmpeg-rockchip 7.1 branch (libav sonames 61/59/61 — matches the board)
   FFMPEG_REPO: https://github.com/nyanmisaka/ffmpeg-rockchip.git
   FFMPEG_SHA: 0dc90ed512267173074e96ba0a129c3219fd355f
-  # mpv v0.40.0 (matches the board's system mpv version)
-  MPV_REPO: https://github.com/mpv-player/mpv.git
-  MPV_SHA: e48ac7ce08462f5e33af6ef9deeac6fa87eef01e
+  # mpv 0.40.0 (the board's system version) + rkmpp fixes,
+  # branch rkmpp-standalone-hwdevice of the fork
+  MPV_REPO: https://github.com/pierrepaap/mpv.git
+  MPV_SHA: 9f33f4ad3eef1286d536a915709b7162fe9a834a
   # Install prefix (self-contained; nothing else on the board uses it)
   PREFIX: /opt/jellyby-mpv
   PKG_NAME: jellyby-mpv
@@ -181,12 +178,6 @@ jobs:
           test -x "$PREFIX/bin/ffmpeg" || echo "note: ffmpeg programs disabled (expected)"
 
       # --- 4. mpv 0.40.0 against the private ffmpeg -------------------------
-      - name: Check out Jellyby repo (for the mpv patch)
-        uses: actions/checkout@v4
-        with:
-          path: jellyby-src
-          ref: ${{ github.sha }}
-
       - name: Build mpv
         run: |
           set -eux
@@ -194,16 +185,6 @@ jobs:
           git remote add origin "$MPV_REPO"
           git fetch --depth 1 origin "$MPV_SHA"
           git checkout FETCH_HEAD
-          # Jellyby/rkmpp candidate patch: give hwdec=rkmpp a standalone
-          # AV_HWDEVICE_TYPE_RKMPP device so zero-copy 10-bit HEVC decodes to
-          # DRM_PRIME instead of falling back to software. Fail loud if it does
-          # not apply so a stale pin can never silently ship an unpatched deb.
-          PATCH="$GITHUB_WORKSPACE/jellyby-src/patches/mpv/0001-rkmpp-standalone-hwdevice.patch"
-          test -f "$PATCH"
-          git apply --check "$PATCH"
-          git apply "$PATCH"
-          echo "Applied rkmpp standalone-hwdevice patch:"
-          git --no-pager diff --stat
           test -f video/rkmpp.c
           # Point mpv at our private ffmpeg + libs; rpath $ORIGIN/../lib so the
           # installed binary finds its bundled libs with no LD_LIBRARY_PATH.
@@ -363,11 +344,3 @@ jobs:
           compression-level: 0
           retention-days: 14
           path: ${{ env.DEB_FILE }}
-
-      - name: Attach .deb to the release (tag builds only)
-        if: startsWith(github.ref, 'refs/tags/mpv-v')
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.ref_name }}
-          fail_on_unmatched_files: true
-          files: ${{ env.DEB_FILE }}
