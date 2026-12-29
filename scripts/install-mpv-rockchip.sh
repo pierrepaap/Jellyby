@@ -9,16 +9,12 @@
 #
 # Usage (on the board):
 #   sudo scripts/install-mpv-rockchip.sh /path/to/jellyby-mpv_*.deb
-#   sudo scripts/install-mpv-rockchip.sh            # download latest release asset
-#
-# Environment:
-#   JELLYBY_REPO   GitHub repo for release downloads (default pierrepaap/Jellyby)
+#   sudo scripts/install-mpv-rockchip.sh            # version pinned in mpv-package.conf
 #
 # Rollback:  sudo apt-mark unhold jellyby-mpv && sudo apt remove jellyby-mpv
 #            (the system mpv is untouched and keeps working either way)
 set -euo pipefail
 
-REPO="${JELLYBY_REPO:-pierrepaap/Jellyby}"
 PKG="jellyby-mpv"
 
 if [[ $EUID -ne 0 ]]; then
@@ -32,22 +28,15 @@ cleanup() { [[ -n "$TMP" ]] && rm -rf "$TMP"; }
 trap cleanup EXIT
 
 if [[ -z "$DEB" ]]; then
-  echo "==> No .deb given; downloading the latest $PKG release asset from $REPO"
+  echo "==> No .deb given; downloading the version pinned in mpv-package.conf"
   TMP="$(mktemp -d /tmp/jellyby-mpv.XXXXXX)"
-  if command -v gh >/dev/null 2>&1; then
-    gh release download --repo "$REPO" --pattern "${PKG}_*_arm64.deb" --dir "$TMP"
-  else
-    URL="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-      | grep -oE "https://[^\"]*${PKG}_[^\"]*_arm64\.deb" | head -1)"
-    [[ -n "$URL" ]] || { echo "could not find a $PKG release asset" >&2; exit 1; }
-    echo "    $URL"
-    curl -fL -o "$TMP/pkg.deb" "$URL"
-  fi
-  DEB="$(find "$TMP" -maxdepth 1 -name '*.deb' | head -1)"
+  chmod 755 "$TMP"
+  DEB="$(bash "$(dirname "$0")/fetch-mpv-rockchip.sh" "$TMP")"
 fi
 
 [[ -r "$DEB" ]] || { echo "deb not readable: $DEB" >&2; exit 1; }
 echo "==> Installing $DEB"
+apt-mark unhold "$PKG" >/dev/null 2>&1 || true   # apt refuses to change a held package
 # apt resolves the stock-lib Depends (libdrm2, libgbm1, libplacebo, ...)
 apt-get install -y "./$DEB" 2>/dev/null || apt-get install -y "$DEB"
 

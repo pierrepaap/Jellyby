@@ -6,16 +6,16 @@ name: release-image
 #   pi4    Raspberry Pi OS Lite 64-bit (p1 = FAT boot, p2 = rootfs)
 #          -> jellyby-pi4.img.xz + Raspberry Pi Imager JSON + PINN assets
 #   zero3  Armbian, vendor kernel, for Radxa ZERO 3E/3W (single ext4 rootfs)
-#          -> jellyby-zero3.img.xz   (experimental: a failure here does not
-#             block the Pi image)
+#          -> jellyby-zero3.img.xz   (independent jobs: a failure in one does
+#             not stop the other, but it does show as failed)
 #
 # Each job: download base image, grow it, run setup.sh in a chroot under
 # qemu-user-static, shrink with PiShrink, gate on scripts/check-image.sh, publish.
 #
 # Optional repository variables (Settings -> Secrets and variables -> Variables):
 #   ZERO3_BASE_IMAGE_URL  Armbian image for the Radxa ZERO 3 (vendor kernel)
-#   ZERO3_MPV_DEBS        space-separated URLs of MPP-enabled mpv/ffmpeg .debs;
-#                         without them the zero3 image decodes video in software
+#   ZERO3_MPV_DEBS        space-separated URLs of other MPP-enabled mpv .debs;
+#                         default: the package pinned in mpv-package.conf
 #
 # Triggers:
 #   - publishing a release (Releases -> New release -> Publish): builds and
@@ -41,22 +41,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - board: pi4
-            base_url: https://downloads.raspberrypi.com/raspios_lite_arm64_latest
-            root_part: 2
-            experimental: false
-          - board: zero3
-            base_url: https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal
-            root_part: 1
-            experimental: true
+        # Pre-releases (tags alternate-*) are for the ZERO 3 only.
+        board: ${{ fromJSON(github.event.release.prerelease && '["zero3"]' || '["pi4","zero3"]') }}
     env:
       BOARD: ${{ matrix.board }}
-      ROOT_PART: ${{ matrix.root_part }}
+      BASE_URL: ${{ matrix.board == 'pi4' && 'https://downloads.raspberrypi.com/raspios_lite_arm64_latest' || 'https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal' }}
+      ROOT_PART: ${{ matrix.board == 'pi4' && 2 || 1 }}
       OUT_IMG: jellyby-${{ matrix.board }}.img
     steps:
       - uses: actions/checkout@v6
@@ -70,7 +63,7 @@ jobs:
         env:
           URL_OVERRIDE: ${{ matrix.board == 'zero3' && vars.ZERO3_BASE_IMAGE_URL || '' }}
         run: |
-          URL="${URL_OVERRIDE:-${{ matrix.base_url }}}"
+          URL="${URL_OVERRIDE:-$BASE_URL}"
           echo "base image: $URL"
           curl -fL -o base.img.xz "$URL"
           xz -d -k base.img.xz
@@ -102,42 +95,10 @@ jobs:
           echo "pi:$(openssl passwd -6 jellyby)" | sudo tee /mnt/jb-boot/userconf.txt
           # config.txt itself (KMS/gpu_mem/splash) is written by setup.sh via the bind mount below
 
-      - name: Fetch jellyby-mpv HW-decode deb into the rootfs (zero3)
-        if: matrix.board == 'zero3'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # Explicit override wins (repo variable ZERO3_MPV_DEBS: space-separated
-          # URLs/paths). Otherwise grab the latest jellyby-mpv release asset built
-          # by build-mpv-rockchip.yml. Either way the deb is dropped into the
-          # rootfs and setup.sh installs it via the JELLYBY_MPV_DEBS path.
-          ZERO3_MPV_DEBS: ${{ vars.ZERO3_MPV_DEBS }}
-        run: |
-          set -eu
-          if [ -n "${ZERO3_MPV_DEBS:-}" ]; then
-            echo "ZERO3_MPV_DEBS override set; setup.sh will fetch: $ZERO3_MPV_DEBS"
-            echo "MPV_DEBS_IN_CHROOT=$ZERO3_MPV_DEBS" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          echo "Downloading latest jellyby-mpv release asset..."
-          mkdir -p mpvdeb
-          if gh release download --repo "$GITHUB_REPOSITORY" \
-               --pattern 'jellyby-mpv_*_arm64.deb' --dir mpvdeb 2>/dev/null; then
-            deb=$(find mpvdeb -name '*.deb' | head -1)
-            if [ -n "$deb" ]; then
-              sudo cp "$deb" /mnt/jb-root/root/jellyby-mpv.deb
-              echo "Staged $(basename "$deb") into rootfs at /root/jellyby-mpv.deb"
-              echo "MPV_DEBS_IN_CHROOT=/root/jellyby-mpv.deb" >> "$GITHUB_ENV"
-              exit 0
-            fi
-          fi
-          echo "WARNING: no jellyby-mpv release asset found; the zero3 image will"
-          echo "         ship stock mpv (software decode). Publish a jellyby-mpv"
-          echo "         release (tag mpv-v*) first, or set repo var ZERO3_MPV_DEBS."
-          echo "MPV_DEBS_IN_CHROOT=" >> "$GITHUB_ENV"
-
       - name: Run setup.sh in chroot (ARM64 under qemu-user-static)
         env:
-          MPV_DEBS: ${{ matrix.board == 'zero3' && env.MPV_DEBS_IN_CHROOT || '' }}
+          # empty = setup.sh installs the package pinned in mpv-package.conf
+          MPV_DEBS: ${{ matrix.board == 'zero3' && vars.ZERO3_MPV_DEBS || '' }}
           # Stamp the image with its release tag (published release) or the short
           # commit for a manual test build, so the device reports its build.
           JELLYBY_VERSION: ${{ github.event.release.tag_name || format('dev-{0}', github.sha) }}
@@ -184,8 +145,6 @@ jobs:
       - name: Clean up chroot and unmount image
         run: |
           sudo rm -rf /mnt/jb-root/root/Jellyby /mnt/jb-root/usr/bin/qemu-aarch64-static
-          # Remove the staged jellyby-mpv deb (already installed by setup.sh)
-          sudo rm -f /mnt/jb-root/root/jellyby-mpv.deb
           sudo rm -f /mnt/jb-root/etc/resolv.conf
           if sudo test -e /mnt/jb-root/etc/resolv.conf.jellyby-orig || sudo test -L /mnt/jb-root/etc/resolv.conf.jellyby-orig; then
             sudo mv /mnt/jb-root/etc/resolv.conf.jellyby-orig /mnt/jb-root/etc/resolv.conf
@@ -309,7 +268,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          make_latest: true
+          make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
             jellyby-pi4.img.xz
@@ -321,6 +280,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.release.tag_name }}
+          make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
             jellyby-zero3.img.xz
