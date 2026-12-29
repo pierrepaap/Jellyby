@@ -1,5 +1,5 @@
 #!/bin/bash
-# play.sh <app-name> [--url-file <file>] [--start <seconds>]
+# play.sh <app-name> [--url-file <file>] [--include-file <file>] [--start <seconds>]
 #
 # Resolve the stream for a Jellyfin/Emby app and play it with mpv fullscreen on
 # the Wayland kiosk compositor (cage, jellyby-wayland.service), returning to
@@ -15,6 +15,8 @@
 #   resolving here. The URL carries the api_key in its query string, so it is
 #   passed to mpv via --playlist=<file> — never on the command line, where
 #   other users could see it in /proc/<pid>/cmdline. The file is deleted.
+# --include-file: extra mpv options (separate subtitles, original file as source
+#   of audio/subtitle tracks), written 0600 by server.py. Deleted after start.
 # --start: resume position in seconds for mpv --start=.
 #
 # Exit codes: 0 = mpv launched, 3 = resolution failed (caller falls back to
@@ -67,10 +69,12 @@ fi
 APP="${1:?usage: play.sh <app-name> [--url-file <file>] [--start <seconds>]}"
 shift || true
 URL_FILE=""
+INCLUDE_FILE=""
 START=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url-file) URL_FILE="${2:?--url-file needs a value}"; shift 2 ;;
+    --include-file) INCLUDE_FILE="${2:?--include-file needs a value}"; shift 2 ;;
     --start)    START="${2:?--start needs a value}"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -130,6 +134,11 @@ fi
 export XDG_RUNTIME_DIR="${JELLYBY_WL_XDG_RUNTIME_DIR:-/run/jellyby-wayland}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 
+INCLUDE_ARG=()
+if [ -n "$INCLUDE_FILE" ] && [ -r "$INCLUDE_FILE" ]; then
+  INCLUDE_ARG=(--include="$INCLUDE_FILE")
+fi
+
 START_ARG=()
 if [ -n "$START" ]; then
   START_ARG=(--start="+${START}")
@@ -151,7 +160,7 @@ launch_mpv() {
   fi
 }
 launch_mpv --config-dir="$MPV_CONFIG_DIR" --playlist="$URL_FILE" \
-  ${START_ARG[@]+"${START_ARG[@]}"}
+  ${INCLUDE_ARG[@]+"${INCLUDE_ARG[@]}"} ${START_ARG[@]+"${START_ARG[@]}"}
 MPV_PID=$!
 plog "mpv launched pid=$MPV_PID app=$APP on the Wayland compositor (WAYLAND_DISPLAY=$WAYLAND_DISPLAY) (output -> journal tag jellyby-mpv)"
 echo "mpv launched (pid $MPV_PID) for $APP"
@@ -165,5 +174,5 @@ if ! kill -0 "$MPV_PID" 2>/dev/null; then
 fi
 
 # mpv reads the playlist at startup; give it a moment before wiping the key
-(sleep 5; rm -f "$URL_FILE") >/dev/null 2>&1 &
+(sleep 5; rm -f "$URL_FILE" ${INCLUDE_FILE:+"$INCLUDE_FILE"}) >/dev/null 2>&1 &
 exit 0

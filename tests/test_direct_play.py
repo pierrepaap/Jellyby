@@ -15,6 +15,11 @@ def src(codec="hevc", w=1920, h=1080, depth=10, pix="yuv420p10le", **extra):
     return {"MediaStreams": [{"Type": "Audio", "Codec": "aac"}, v]}
 
 
+def sub(index, lang, external=False, **extra):
+    return dict(Type="Subtitle", Index=index, Language=lang, IsExternal=external,
+                IsTextSubtitleStream=True, **extra)
+
+
 H264 = dict(codec="h264", depth=8, pix="yuv420p")
 UHD = dict(w=3840, h=2160)
 HDR = (src(**UHD, VideoRange="HDR", VideoRangeType="HDR10"),
@@ -74,6 +79,55 @@ class DirectPlay(unittest.TestCase):
                 self.assertFalse(self.ok("zero3", s), s)
         finally:
             mediaclient.MediaClient.DIRECT_HDR_ZERO3 = old
+
+    def test_transcode_request(self):
+        c = mediaclient.MediaClient("jellyfin", "http://srv")
+        c.token, c.user_id = "tok", "u"
+        ms = src(codec="av1")
+        ms["Id"] = "ms1"
+        ms["MediaStreams"] += [
+            {"Type": "Audio", "Index": 1, "Language": "ita", "IsDefault": True},
+            {"Type": "Audio", "Index": 2, "Language": "fre"},
+            {"Type": "Audio", "Index": 3, "Language": "eng"},
+            sub(4, "dut"), sub(5, "eng"), sub(6, "fre", True), sub(7, "ger", True)]
+        calls = []
+
+        def req(path, **kw):
+            calls.append((path, kw))
+            if "/PlaybackInfo" in path:
+                return {"MediaSources": [{"TranscodingUrl": "/videos/x/master.m3u8"}]}
+            return {"MediaSources": [ms], "UserData": {"PlaybackPositionTicks": 7}}
+
+        c._req = req
+        url, start, extras = c.resolve_stream("it1")
+        self.assertEqual((url, start), ("http://srv/videos/x/master.m3u8", 7))
+        self.assertEqual(extras["tracks"], "http://srv/Videos/it1/stream?static=true"
+                         "&MediaSourceId=ms1&api_key=tok&title=/original")
+        # separate French file is mpv track 1, embedded Dutch 2, English 3
+        self.assertEqual([n for n, _ in extras["subs"]], ["French"])
+        self.assertEqual(extras["sid"], 3)
+        path, kw = calls[-1]
+        self.assertIn("&SubtitleStreamIndex=-1", path)
+        self.assertIn("&AudioStreamIndex=3", path)
+        self.assertFalse(kw["payload"]["AllowVideoStreamCopy"])
+        self.assertEqual(kw["payload"]["DeviceProfile"]["DirectPlayProfiles"], [])
+
+    def test_direct_play_extras(self):
+        c = mediaclient.MediaClient("jellyfin", "http://srv")
+        c.token = "tok"
+
+        def ex(*subs):
+            return c._extras("it", {"Id": "ms", "MediaStreams": list(subs)}, True)
+
+        # nothing separate: leave everything to mpv
+        self.assertEqual(ex(sub(2, "eng")), {"tracks": "", "subs": [], "sid": None})
+        e = ex(sub(0, "eng", True), sub(1, "fre", True), sub(3, "ger"))
+        self.assertEqual([n for n, _ in e["subs"]], ["English", "French"])
+        self.assertEqual((e["sid"], e["tracks"]), (2, ""))
+        # embedded English wins over separate French, full over forced
+        self.assertEqual(ex(sub(0, "fre", True), sub(3, "eng", IsForced=True),
+                            sub(4, "eng"))["sid"], 2)
+        self.assertEqual(ex(sub(0, None, True))["sid"], "no")
 
     def test_other_boards_unchanged(self):
         self.assertTrue(self.ok("pi4", src(**H264)))

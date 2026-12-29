@@ -31,7 +31,7 @@ def main():
                 print("no playable items found", file=sys.stderr)
                 return 3
             item = items[0]["id"]
-        url, _ = c.resolve_stream(item)
+        url, _start, _tracks = c.resolve_stream(item)
         print(url)
         return 0
     except MediaError as e:

@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,10 @@ BOARD_PATH = os.environ.get("JELLYBY_BOARD_FILE", "/etc/jellyby/board")
 # commit or "dev"). Read lazily so an unstamped dev checkout just shows "dev".
 VERSION_PATH = os.environ.get("JELLYBY_VERSION_FILE", "/etc/jellyby/version")
 
+# Separate subtitle files of the title being played (see write_mpv_include).
+SUBS_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(),
+                        "jellyby-subs")
+
 # netplan drop-in written by netapply.sh on zero3 (checked for "method").
 NETPLAN_DROPIN = os.environ.get("JELLYBY_NETPLAN_DIR", "/etc/netplan") + "/99-jellyby-{iface}.yaml"
 # zero3 state sources (env-overridable for tests; /etc/netplan on the board)
@@ -72,6 +77,44 @@ def read_board():
             return f.read().strip()
     except Exception:
         return ""
+
+
+def write_mpv_include(client, extras):
+    """Turn resolve_stream() extras into a 0600 mpv include file (its URLs carry
+    the api_key, so they must not be on mpv's command line). "" if not needed."""
+    lines = []
+    fetched = [(label, client.fetch_text(url)) for label, url in extras["subs"]]
+    if extras["tracks"] or any(data for _, data in fetched):
+        # Kept until the next playback: mpv opens them while starting.
+        shutil.rmtree(SUBS_DIR, ignore_errors=True)
+        os.makedirs(SUBS_DIR, mode=0o700)
+        sid = extras["sid"]
+        for n, (label, data) in enumerate(fetched, 1):
+            # An unavailable file still needs its place, or "sid" is off by one.
+            path = os.path.join(SUBS_DIR, f"{label} {n}.srt")
+            with open(path, "wb") as f:
+                f.write(data or b"1\n99:00:00,000 --> 99:00:01,000\n-\n")
+            lines.append(f'sub-files-append="{path}"')
+        if extras["tracks"]:
+            lines.append(f'external-files-append="{extras["tracks"]}"')
+        if sid is not None:
+            lines.append(f"sid={sid}")
+    if not lines:
+        return ""
+    with tempfile.NamedTemporaryFile("w", prefix="jellyby-mpv.", suffix=".conf",
+                                     delete=False, encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")   # NamedTemporaryFile creates 0600
+        return f.name
+
+
+def remove_files(*paths):
+    """Delete temp files holding an api_key when playback did not start."""
+    for path in paths:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def read_version():
@@ -762,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", item):
                     return self._json({"error": "invalid item"}, 400)
                 client = media_client(app)
-                url, start_ticks = client.resolve_stream(item)
+                url, start_ticks, extras = client.resolve_stream(item)
             except (ValueError, UnicodeDecodeError) as e:
                 return self._json({"error": str(e)}, 400)
             except MediaError as e:
@@ -774,6 +817,9 @@ class Handler(BaseHTTPRequestHandler):
             args = [PLAY_SH, app["name"], "--url-file", "PLACEHOLDER"]
             if start > 0:
                 args += ["--start", str(start // 10_000_000)]
+            include = write_mpv_include(client, extras)
+            if include:
+                args += ["--include-file", include]
             tmp_name = ""
             try:
                 with tempfile.NamedTemporaryFile("w", suffix=".m3u", delete=False,
@@ -785,15 +831,12 @@ class Handler(BaseHTTPRequestHandler):
                 args[args.index("PLACEHOLDER")] = tmp_name
                 r = subprocess.run(args, capture_output=True, text=True, timeout=25)
             except (subprocess.TimeoutExpired, OSError) as e:
-                if tmp_name:
-                    try:
-                        os.unlink(tmp_name)
-                    except OSError:
-                        pass
+                remove_files(tmp_name, include)
                 log("WARN", f"play.sh app={app.get('name')} item={item} failed to run: {e} -> browser fallback")
                 return self._json({"ok": True, "mode": "browser", "url": app["url"],
                                    "fallback": True, "reason": str(e)})
             if r.returncode != 0:
+                remove_files(tmp_name, include)
                 _reason = (r.stderr or "").strip().splitlines()[-1] if r.stderr else "play failed"
                 log("WARN", f"play.sh app={app.get('name')} item={item} rc={r.returncode} -> browser fallback, reason={_reason}")
                 return self._json({"ok": True, "mode": "browser", "url": app["url"],

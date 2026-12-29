@@ -259,6 +259,26 @@ class LauncherTest(unittest.TestCase):
         finally:
             FakeJellyfin.stream_always_400 = False
 
+    def test_mpv_include(self):
+        server = sys.modules["server"]
+        c = mock.Mock()
+        c.fetch_text.side_effect = [b"srt", None]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")):
+            path = server.write_mpv_include(c, {
+                "tracks": "http://srv/o?api_key=k&title=/original", "sid": 3,
+                "subs": [("English", "u1"), ("French", "u2")]})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            os.unlink(path)
+            self.assertEqual(len(os.listdir(os.path.join(d, "s"))), 2)
+        self.assertTrue(lines[0].endswith('/English 1.srt"'))
+        self.assertEqual(lines[2:], ['external-files-append="http://srv/o?api_key=k'
+                                     '&title=/original"', "sid=3"])
+        self.assertEqual(server.write_mpv_include(
+            c, {"tracks": "", "subs": [], "sid": None}), "")
+
     def test_unreachable_server_reports_error(self):
         code, res = self.call("/api/media/libraries?" + self.q(app="Broken"))
         self.assertEqual(code, 502)

@@ -55,6 +55,10 @@ which requires `dtoverlay=vc4-kms-v3d` and `gpu_mem=256` in `config.txt`
   transcodes the rest (HDR and Dolby Vision, AV1, interlaced video, DivX 3);
   that stream is hardware-decoded as well. HDR would play directly, but the
   board overheats on it (`DIRECT_HDR_ZERO3` in `mediaclient.py`).
+  Conversion is live, only while playing. Subtitles are never burned in: mpv
+  opens the original file next to the converted picture for all audio and
+  subtitle tracks, and separate `.srt` files are loaded too (also for direct
+  play). English, then French, is preselected but hidden until OK is pressed.
   Pi 4: 8-bit SDR up to 1080p. It starts mpv as a
   Wayland client of the **cage kiosk compositor** (`jellyby-wayland.service`)
   with `/opt/jellyby/mpv/mpv.conf` (`gpu-context=wayland`,

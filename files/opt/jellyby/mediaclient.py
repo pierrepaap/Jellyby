@@ -621,15 +621,36 @@ class MediaClient:
             return hdr_ok
         return True
 
-    def _transcode_url(self, item_id, media_source_id, start_ticks):
+    @staticmethod
+    def _preferred_audio(media_source):
+        """Index of the audio stream to transcode: English, then French (same
+        order as alang in mpv.conf), else None = the server's default."""
+        audio = [s for s in (media_source.get("MediaStreams") or [])
+                 if s.get("Type") == "Audio"]
+        for langs in (("eng", "en"), ("fre", "fra", "fr")):
+            match = [s for s in audio
+                     if str(s.get("Language") or "").lower() in langs]
+            if match:
+                best = next((s for s in match if s.get("IsDefault")), match[0])
+                return best.get("Index")
+        return None
+
+    def _transcode_url(self, item_id, media_source_id, start_ticks,
+                       audio_index=None):
         """Negotiate a server transcode to 8-bit H.264 <=1080p SDR via
-        PlaybackInfo, returning an absolute HLS URL mpv can HW-decode."""
-        profile = {"DeviceProfile": {
+        PlaybackInfo, returning an absolute HLS URL mpv can HW-decode.
+
+        Conversion happens live while playing. We only get here for sources the
+        board cannot play itself, so direct play and copying the video as-is
+        are ruled out explicitly. SubtitleStreamIndex=-1: never burn subtitles
+        into the picture (they come from the original file, see
+        resolve_stream)."""
+        profile = {"EnableDirectPlay": False, "EnableDirectStream": False,
+                   "EnableTranscoding": True, "AllowVideoStreamCopy": False,
+                   "DeviceProfile": {
             "MaxStreamingBitrate": 12000000,
             "MaxStaticBitrate": 12000000,
-            "DirectPlayProfiles": [{
-                "Container": "mp4,mkv,ts", "Type": "Video",
-                "VideoCodec": "h264", "AudioCodec": "aac,ac3,mp3"}],
+            "DirectPlayProfiles": [],
             "TranscodingProfiles": [{
                 "Container": "ts", "Type": "Video", "VideoCodec": "h264",
                 "AudioCodec": "aac", "Protocol": "hls",
@@ -645,10 +666,16 @@ class MediaClient:
                     {"Condition": "LessThanEqual", "Property": "Height",
                      "Value": str(self.TRANSCODE_MAX_HEIGHT), "IsRequired": True},
                     {"Condition": "EqualsAny", "Property": "VideoRangeType",
-                     "Value": "SDR", "IsRequired": False}]}],
+                     "Value": "SDR", "IsRequired": False},
+                    {"Condition": "NotEquals", "Property": "IsInterlaced",
+                     "Value": "true", "IsRequired": False}]}],
         }}
         path = (f"/Items/{item_id}/PlaybackInfo?UserId={self.user_id}"
-                f"&StartTimeTicks={start_ticks}&AutoOpenLiveStream=true")
+                f"&StartTimeTicks={start_ticks}&AutoOpenLiveStream=true"
+                f"&SubtitleStreamIndex=-1&EnableDirectPlay=false"
+                f"&EnableDirectStream=false&AllowVideoStreamCopy=false")
+        if audio_index is not None:
+            path += f"&AudioStreamIndex={audio_index}"
         if media_source_id:
             path += f"&MediaSourceId={media_source_id}"
         res = self._req(path, method="POST", payload=profile)
@@ -659,20 +686,85 @@ class MediaClient:
                 return (base + tu) if tu.startswith("/") else tu
         return None
 
+    SUB_LANGS = {"eng": 0, "en": 0, "fre": 1, "fra": 1, "fr": 1}  # as slang
+
+    def _extras(self, item_id, media_source, direct):
+        """What mpv loads next to the stream:
+
+        tracks  URL of the original file, for a transcode only: that carries
+                one audio track and no subtitles, so all others are read from
+                the original. (Asking the server to extract a single subtitle
+                takes minutes on big files.)
+        subs    [(label, url)] text subtitles stored as separate files next to
+                the video; the stream never contains those.
+        sid     mpv subtitle track to preselect, "no", or None = mpv decides.
+                Needed because mpv does not auto-select from "tracks" and would
+                prefer any separate file over a better embedded track.
+        """
+        base = f"{self.base}{self._prefix or ''}/Videos/{item_id}"
+        ms_id = str(media_source.get("Id") or item_id)
+        embedded, separate = [], []
+        for s in media_source.get("MediaStreams") or []:
+            if s.get("Type") != "Subtitle":
+                continue
+            if not s.get("IsExternal"):
+                embedded.append(s)
+            elif s.get("IsTextSubtitleStream") and self._sub_lang(s) in (0, 1, 2):
+                separate.append(s)
+        separate = sorted(separate, key=self._sub_rank)[:6]
+        names = ("English", "French", "Unknown language")
+        subs = [(names[self._sub_lang(s)],
+                 f"{base}/{ms_id}/Subtitles/{s.get('Index')}/0/Stream.srt"
+                 f"?api_key={self.token}") for s in separate]
+        if direct and not subs:
+            return {"tracks": "", "subs": [], "sid": None}
+        # mpv numbers the stream's own tracks first, then separate files, then
+        # the tracks of the original file.
+        order = embedded + separate if direct else separate + embedded
+        wanted = [s for s in order if self._sub_lang(s) < 2]
+        sid = (order.index(min(wanted, key=self._sub_rank)) + 1
+               if wanted else "no")
+        # mpv titles untitled tracks after the last path component of the URL:
+        # end it in /original so that the api_key is never shown on screen.
+        tracks = "" if direct else (
+            f"{base}/stream?static=true&MediaSourceId={ms_id}"
+            f"&api_key={self.token}&title=/original")
+        return {"tracks": tracks, "subs": subs, "sid": sid}
+
+    def _sub_lang(self, s):
+        """0 English, 1 French, 2 unknown, 3 any other language."""
+        lang = str(s.get("Language") or "und").lower()
+        return self.SUB_LANGS.get(lang, 2 if lang in ("und", "unk") else 3)
+
+    def _sub_rank(self, s):
+        return (self._sub_lang(s), bool(s.get("IsForced")))
+
+    def fetch_text(self, url, limit=4_000_000):
+        """Small text file (a subtitle) as bytes; None if unavailable."""
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                return r.read(limit)
+        except Exception:  # noqa: BLE001 - playback must not depend on it
+            return None
+
     def resolve_stream(self, item_id):
         """Best playable URL for mpv on THIS board.
 
         Sources this board handles itself (see DIRECT_ZERO3) are
         DIRECT-PLAYED: the original file, no server load, full quality. The
-        rest (AV1, old DivX 3, Dolby Vision profile 5, ...) is negotiated as a
-        server transcode to 8-bit H.264 <=1080p SDR. Returns
-        (url, start_ticks). Any api_key/token rides in the query string so
+        rest (HDR, AV1, interlaced, old DivX 3, ...) is negotiated as a live
+        server transcode to 8-bit H.264 <=1080p SDR.
+
+        Returns (url, start_ticks, extras). extras tells the caller what mpv
+        should load next to the stream, see _extras(). Any api_key/token rides in the query string so
         mpv's plain HTTP GET is authorized; the caller keeps it out of argv.
         If probing/negotiation fails we fall back to direct-play rather than
         break playback outright.
         """
         start = 0
         media_source_id = ""
+        audio_index = None
+        ms = {}
         direct = True
         try:
             raw = self._raw_item(item_id)
@@ -686,6 +778,7 @@ class MediaClient:
                 ms = sources[0]
                 media_source_id = str(ms.get("Id") or "")
                 direct = self._board_can_direct_play(ms)
+                audio_index = self._preferred_audio(ms)
         except MediaError:
             # Could not inspect the source: keep the historic direct-play
             # behaviour so we never make a working item worse.
@@ -693,9 +786,10 @@ class MediaClient:
 
         if not direct:
             try:
-                turl = self._transcode_url(item_id, media_source_id, start)
+                turl = self._transcode_url(item_id, media_source_id, start,
+                                           audio_index)
                 if turl:
-                    return turl, start
+                    return turl, start, self._extras(item_id, ms, False)
             except MediaError:
                 pass  # fall through to direct-play as a last resort
 
@@ -718,7 +812,7 @@ class MediaClient:
                 pass  # keep the original error for the message below
         if err is not None:
             raise MediaError(f"stream not playable: {err}")
-        return url, start
+        return url, start, self._extras(item_id, ms, True)
 
     @staticmethod
     def _is_retryable(err):
