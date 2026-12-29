@@ -6,8 +6,8 @@ name: release-image
 #   pi4    Raspberry Pi OS Lite 64-bit (p1 = FAT boot, p2 = rootfs)
 #          -> jellyby-pi4.img.xz + Raspberry Pi Imager JSON + PINN assets
 #   zero3  Armbian, vendor kernel, for Radxa ZERO 3E/3W (single ext4 rootfs)
-#          -> jellyby-zero3.img.xz   (experimental: a failure here does not
-#             block the Pi image)
+#          -> jellyby-zero3.img.xz   (independent jobs: a failure in one does
+#             not stop the other, but it does show as failed)
 #
 # Each job: download base image, grow it, run setup.sh in a chroot under
 # qemu-user-static, shrink with PiShrink, gate on scripts/check-image.sh, publish.
@@ -41,22 +41,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - board: pi4
-            base_url: https://downloads.raspberrypi.com/raspios_lite_arm64_latest
-            root_part: 2
-            experimental: false
-          - board: zero3
-            base_url: https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal
-            root_part: 1
-            experimental: true
+        # Pre-releases (tags alternate-*) are for the ZERO 3 only.
+        board: ${{ fromJSON(github.event.release.prerelease && '["zero3"]' || '["pi4","zero3"]') }}
     env:
       BOARD: ${{ matrix.board }}
-      ROOT_PART: ${{ matrix.root_part }}
+      BASE_URL: ${{ matrix.board == 'pi4' && 'https://downloads.raspberrypi.com/raspios_lite_arm64_latest' || 'https://dl.armbian.com/radxa-zero3/Trixie_vendor_minimal' }}
+      ROOT_PART: ${{ matrix.board == 'pi4' && 2 || 1 }}
       OUT_IMG: jellyby-${{ matrix.board }}.img
     steps:
       - uses: actions/checkout@v6
@@ -70,7 +63,7 @@ jobs:
         env:
           URL_OVERRIDE: ${{ matrix.board == 'zero3' && vars.ZERO3_BASE_IMAGE_URL || '' }}
         run: |
-          URL="${URL_OVERRIDE:-${{ matrix.base_url }}}"
+          URL="${URL_OVERRIDE:-$BASE_URL}"
           echo "base image: $URL"
           curl -fL -o base.img.xz "$URL"
           xz -d -k base.img.xz
@@ -275,7 +268,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          make_latest: true
+          make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
             jellyby-pi4.img.xz
@@ -287,6 +280,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.release.tag_name }}
+          make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
             jellyby-zero3.img.xz
