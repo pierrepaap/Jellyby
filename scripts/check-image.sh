@@ -95,6 +95,8 @@ else
   check "armbianEnv.txt present"            sudo test -f "$MNT/boot/armbianEnv.txt"
   check "kernel image present in /boot"     sudo sh -c "ls '$MNT'/boot/vmlinuz-* >/dev/null 2>&1 || ls '$MNT'/boot/Image >/dev/null 2>&1"
   check "Rockchip udev rule installed"      sudo test -f "$MNT/etc/udev/rules.d/99-jellyby-rockchip.rules"
+  check "hardware-decoding mpv installed"   sudo test -x "$MNT/opt/jellyby-mpv/bin/mpv"
+  check "jellyby-mpv on PATH"               sudo test -x "$MNT/usr/bin/jellyby-mpv"
   check "Armbian first-login wizard disabled" sudo test ! -e "$MNT/root/.not_logged_in_yet"
   check "default user pi exists"            sudo grep -q '^pi:' "$MNT/etc/passwd"
   check "pi user is in sudo group"          sudo grep -Eq "^sudo:[^:]*:[^:]*:([^,]*,)?pi(,.*)?$" "$MNT/etc/group"

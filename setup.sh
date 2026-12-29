@@ -74,6 +74,7 @@ apt-get install -y \
   x11-xserver-utils openbox \
   unclutter-xfixes \
   openssh-server sudo \
+  curl ca-certificates \
   git make gcc pkg-config linux-libc-dev \
   v4l-utils \
   libusb-1.0-0-dev librtlsdr-dev libncurses-dev zlib1g-dev libzstd-dev \
@@ -91,11 +92,11 @@ if [[ "${JELLYBY_THEATER:-0}" == "1" ]]; then
 fi
 
 if [[ "$BOARD" == "zero3" ]]; then
-  # Debian's mpv/ffmpeg have no Rockchip MPP support: without an MPP-enabled
-  # build, playback works but decodes in software (too slow for 4K/HEVC).
+  # Debian's mpv/ffmpeg have no Rockchip MPP support and would decode in
+  # software (too slow for 4K/HEVC), so a failure here must stop the setup.
+  # Default: the release of the mpv fork pinned in mpv-package.conf.
+  debs=()
   if [[ -n "${JELLYBY_MPV_DEBS:-}" ]]; then
-    echo "==> Installing MPP-enabled mpv/ffmpeg packages"
-    debs=()
     for src in $JELLYBY_MPV_DEBS; do
       if [[ "$src" == http* ]]; then
         f="/tmp/$(basename "$src")"; curl -fL -o "$f" "$src"; debs+=("$f")
@@ -103,17 +104,20 @@ if [[ "$BOARD" == "zero3" ]]; then
         debs+=("$src")
       fi
     done
-    apt-get install -y "${debs[@]}"
-    # The self-contained HW-decode build is package 'jellyby-mpv' (installs
-    # under /opt/jellyby-mpv, exposes /usr/bin/jellyby-mpv; play.sh prefers it
-    # on zero3). Hold it so an apt upgrade can't replace the HW-decode binary.
-    if [[ "$(dpkg-query -W -f='${Status}' jellyby-mpv 2>/dev/null || true)" == "install ok installed" ]]; then
-      apt-mark hold jellyby-mpv
-    fi
   else
-    echo "WARNING: JELLYBY_MPV_DEBS not set — Debian mpv has no Rockchip MPP hwdec;" >&2
-    echo "         video will decode in software until an MPP-enabled mpv is installed." >&2
+    mpv_dir="$(mktemp -d /tmp/jellyby-mpv.XXXXXX)"
+    chmod 755 "$mpv_dir"
+    mpv_deb="$(bash "$REPO_DIR/scripts/fetch-mpv-rockchip.sh" "$mpv_dir")"
+    debs+=("$mpv_deb")
   fi
+  echo "==> Installing jellyby-mpv: ${debs[*]}"
+  # A previous run holds jellyby-mpv (below); apt-get -y refuses to change a
+  # held package, so release just that one before upgrading it.
+  apt-mark unhold jellyby-mpv >/dev/null 2>&1 || true
+  apt-get install -y "${debs[@]}"
+  [[ -z "${mpv_dir:-}" ]] || rm -rf "$mpv_dir"
+  # Hold it so an apt upgrade can't replace the HW-decode binary.
+  apt-mark hold jellyby-mpv
 fi
 
 echo "==> Creating kiosk user 'media'"
