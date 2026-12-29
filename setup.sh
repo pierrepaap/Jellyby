@@ -7,7 +7,7 @@
 #
 # Board: auto-detected from the device tree; override with
 #   JELLYBY_BOARD=pi4|zero3   (required in CI chroot builds)
-# zero3 only: JELLYBY_MPV_DEBS="<url or path> ..." installs an MPP-enabled
+# zero3 only: JELLYBY_MPV_DEBS="<url or path> ..." installs another MPP-enabled
 #   mpv/ffmpeg build (.debs) instead of Debian's mpv, which cannot use the
 #   RK3566 hardware decoder.
 #
@@ -74,7 +74,7 @@ echo "==> Installing packages (browser: $CHROMIUM_PKG)"
 apt-get install -y \
   "$CHROMIUM_PKG" \
   mpv \
-  cage seatd \
+  cage seatd curl ca-certificates \
   openssh-server sudo \
   git make gcc pkg-config linux-libc-dev \
   v4l-utils \
@@ -93,11 +93,11 @@ if [[ "${JELLYBY_THEATER:-0}" == "1" ]]; then
 fi
 
 if [[ "$BOARD" == "zero3" ]]; then
-  # Debian's mpv/ffmpeg have no Rockchip MPP support: without an MPP-enabled
-  # build, playback works but decodes in software (too slow for 4K/HEVC).
+  # Debian's mpv/ffmpeg have no Rockchip MPP support and would decode in
+  # software (too slow for 4K/HEVC), so a failure here must stop the setup.
+  # Default: the release of the mpv fork pinned in mpv-package.conf.
+  debs=()
   if [[ -n "${JELLYBY_MPV_DEBS:-}" ]]; then
-    echo "==> Installing MPP-enabled mpv/ffmpeg packages"
-    debs=()
     for src in $JELLYBY_MPV_DEBS; do
       if [[ "$src" == http* ]]; then
         f="/tmp/$(basename "$src")"; curl -fL -o "$f" "$src"; debs+=("$f")
@@ -105,20 +105,20 @@ if [[ "$BOARD" == "zero3" ]]; then
         debs+=("$src")
       fi
     done
-    # A previous run holds jellyby-mpv (below); apt-get -y refuses to change a
-    # held package, so release just that one before upgrading it.
-    apt-mark unhold jellyby-mpv >/dev/null 2>&1 || true
-    apt-get install -y "${debs[@]}"
-    # The self-contained HW-decode build is package 'jellyby-mpv' (installs
-    # under /opt/jellyby-mpv, exposes /usr/bin/jellyby-mpv; play.sh prefers it
-    # on zero3). Hold it so an apt upgrade can't replace the HW-decode binary.
-    if [[ "$(dpkg-query -W -f='${Status}' jellyby-mpv 2>/dev/null || true)" == "install ok installed" ]]; then
-      apt-mark hold jellyby-mpv
-    fi
   else
-    echo "WARNING: JELLYBY_MPV_DEBS not set — Debian mpv has no Rockchip MPP hwdec;" >&2
-    echo "         video will decode in software until an MPP-enabled mpv is installed." >&2
+    mpv_dir="$(mktemp -d /tmp/jellyby-mpv.XXXXXX)"
+    chmod 755 "$mpv_dir"
+    mpv_deb="$(bash "$REPO_DIR/scripts/fetch-mpv-rockchip.sh" "$mpv_dir")"
+    debs+=("$mpv_deb")
   fi
+  echo "==> Installing jellyby-mpv: ${debs[*]}"
+  # A previous run holds jellyby-mpv (below); apt-get -y refuses to change a
+  # held package, so release just that one before upgrading it.
+  apt-mark unhold jellyby-mpv >/dev/null 2>&1 || true
+  apt-get install -y "${debs[@]}"
+  [[ -z "${mpv_dir:-}" ]] || rm -rf "$mpv_dir"
+  # Hold it so an apt upgrade can't replace the HW-decode binary.
+  apt-mark hold jellyby-mpv
 fi
 
 echo "==> Creating kiosk user 'media'"
@@ -184,7 +184,8 @@ install -m 440 "$FILES/etc/sudoers.d/jellyby" /etc/sudoers.d/jellyby
 if [[ "${JELLYBY_OFFLINE:-0}" != "1" ]]; then
   systemctl disable --now jellyby-x jellyby-kiosk jellyby-mpv-input 2>/dev/null || true
 fi
-rm -f /etc/systemd/system/jellyby-x.service /etc/systemd/system/jellyby-kiosk.service /etc/systemd/system/jellyby-mpv-input.service
+rm -f /etc/systemd/system/jellyby-x.service /etc/systemd/system/jellyby-kiosk.service /etc/systemd/system/jellyby-mpv-input.service \
+  /etc/sudoers.d/jellyby-drm /etc/X11/xorg.conf.d/99-jellyby.conf /opt/jellyby/mpv_input_forward.py
 for unit in "${SERVICES[@]}"; do
   install -m 644 "$FILES/etc/systemd/system/$unit.service" "/etc/systemd/system/$unit.service"
 done

@@ -167,7 +167,7 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 > decode works out of the box, nothing to do.
 >
 > **On a running board (no reimage):** install it with the bundled script. It
-> downloads the latest `jellyby-mpv` release asset (or takes a local `.deb`
+> downloads the `jellyby-mpv` release pinned in `mpv-package.conf` (or takes a local `.deb`
 > path), installs it, holds it, and verifies `rkmpp`:
 >
 > ```bash
@@ -176,7 +176,7 @@ been published with a `jellyby-zero3.img.xz` asset; **D2** works today.
 >
 > # or, from a checkout:
 > cd ~/Jellyby
-> sudo scripts/install-mpv-rockchip.sh                 # latest release asset
+> sudo scripts/install-mpv-rockchip.sh                 # pinned release
 > # or: sudo scripts/install-mpv-rockchip.sh ./jellyby-mpv_*_arm64.deb
 > ```
 >
