@@ -104,7 +104,7 @@ fi
 
 for f in \
   /usr/bin/cage \
-  /usr/bin/seatd \
+  /usr/sbin/seatd \
   /usr/local/bin/cec-kbd \
   /usr/local/bin/readsb \
   /usr/local/bin/readsb-wrapper \
@@ -136,7 +136,8 @@ done
 # no xorg.conf, no jellyby-x unit, no DRM sudoers, no mpv input forwarder).
 check "wayland-session.sh is executable" sudo test -x "$MNT/opt/jellyby/wayland-session.sh"
 check "NO Xorg binary"                  sudo test ! -e "$MNT/usr/bin/Xorg"
-check "NO /etc/X11 xorg config"          sudo test ! -e "$MNT/etc/X11"
+# (Armbian ships its own xorg.conf.d/01-armbian-defaults.conf: harmless)
+check "NO Jellyby xorg config"           sudo test ! -e "$MNT/etc/X11/xorg.conf.d/99-jellyby.conf"
 check "NO jellyby-x unit"                sudo test ! -e "$MNT/etc/systemd/system/jellyby-x.service"
 check "NO jellyby-kiosk unit"            sudo test ! -e "$MNT/etc/systemd/system/jellyby-kiosk.service"
 check "NO jellyby-mpv-input unit"        sudo test ! -e "$MNT/etc/systemd/system/jellyby-mpv-input.service"
