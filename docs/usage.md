@@ -58,7 +58,8 @@ which requires `dtoverlay=vc4-kms-v3d` and `gpu_mem=256` in `config.txt`
   Conversion is live, only while playing. Subtitles are never burned in: mpv
   opens the original file next to the converted picture for all audio and
   subtitle tracks, and separate `.srt` files are loaded too (also for direct
-  play). English, then French, is preselected but hidden until OK is pressed.
+  play). English, then French, is preselected but hidden until Down (which
+  also shows the selected track) or OK is pressed.
   Pi 4: 8-bit SDR up to 1080p. It starts mpv as a
   Wayland client of the **cage kiosk compositor** (`jellyby-wayland.service`)
   with `/opt/jellyby/mpv/mpv.conf` (`gpu-context=wayland`,
@@ -91,6 +92,12 @@ volume_up = volumeup
 ```
 
 After editing: `sudo systemctl restart cec-kbd`.
+
+During mpv playback, **Up** cycles audio tracks. **Down** cycles subtitle
+tracks and shows the selected track; cycling to **no subtitles** hides them.
+**OK / Enter** explicitly toggles subtitle visibility without changing the
+selected track. The number-key fallbacks are **1** for audio, **2** for
+subtitles, and **3** for visibility.
 
 `cec-kbd` talks to the kernel's CEC devices (`/dev/cec0`, plus `/dev/cec1`
 for the Pi 4's second HDMI port) directly. It registers as a playback device

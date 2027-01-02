@@ -700,6 +700,8 @@ class MediaClient:
         sid     mpv subtitle track to preselect, "no", or None = mpv decides.
                 Needed because mpv does not auto-select from "tracks" and would
                 prefer any separate file over a better embedded track.
+        embedded_subs  direct-play only, when present: number of embedded
+                subtitle tracks, used to renumber sid after a skipped download.
         """
         base = f"{self.base}{self._prefix or ''}/Videos/{item_id}"
         ms_id = str(media_source.get("Id") or item_id)
@@ -729,11 +731,15 @@ class MediaClient:
         tracks = "" if direct else (
             f"{base}/stream?static=true&MediaSourceId={ms_id}"
             f"&api_key={self.token}&title=/original")
-        return {"tracks": tracks, "subs": subs, "sid": sid}
+        extras = {"tracks": tracks, "subs": subs, "sid": sid}
+        if direct and embedded:
+            extras["embedded_subs"] = len(embedded)
+        return extras
 
     def _sub_lang(self, s):
         """0 English, 1 French, 2 unknown, 3 any other language."""
         lang = str(s.get("Language") or "und").lower()
+        lang = lang.replace("_", "-").split("-", 1)[0]
         return self.SUB_LANGS.get(lang, 2 if lang in ("und", "unk") else 3)
 
     def _sub_rank(self, s):
@@ -795,6 +801,8 @@ class MediaClient:
 
         url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                f"/stream?static=true&api_key={self.token}")
+        if media_source_id:
+            url += f"&MediaSourceId={media_source_id}"
         err = self._probe_stream(url)
         if err is not None and self._is_retryable(err):
             # Transient server-side rejections (a 400/401 while the stored
@@ -807,6 +815,8 @@ class MediaClient:
                 self._reauth_from_credentials()
                 url = (f"{self.base}{self._prefix or ''}/Videos/{item_id}"
                        f"/stream?static=true&api_key={self.token}")
+                if media_source_id:
+                    url += f"&MediaSourceId={media_source_id}"
                 err = self._probe_stream(url)
             except MediaError:
                 pass  # keep the original error for the message below

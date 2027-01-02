@@ -426,6 +426,7 @@ function renderHome() {
       grid.appendChild(a);
     }
   }
+  grid.appendChild($("#remote-help").content.cloneNode(true));
   const gear = document.createElement("button");
   gear.className = "tile tile-settings";
   gear.type = "button";

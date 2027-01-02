@@ -272,12 +272,89 @@ class LauncherTest(unittest.TestCase):
                 lines = f.read().splitlines()
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             os.unlink(path)
-            self.assertEqual(len(os.listdir(os.path.join(d, "s"))), 2)
+            self.assertEqual(len(os.listdir(os.path.join(d, "s"))), 1)
         self.assertTrue(lines[0].endswith('/English 1.srt"'))
-        self.assertEqual(lines[2:], ['external-files-append="http://srv/o?api_key=k'
-                                     '&title=/original"', "sid=3"])
+        self.assertEqual(lines[1:], ['external-files-append="http://srv/o?api_key=k'
+                                     '&title=/original"', "sid=2"])
         self.assertEqual(server.write_mpv_include(
             c, {"tracks": "", "subs": [], "sid": None}), "")
+
+    def test_mpv_include_skips_failed_and_empty_subtitles(self):
+        server = sys.modules["server"]
+        for downloads in ([None], [b""]):
+            c = mock.Mock()
+            c.fetch_text.side_effect = downloads
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")), \
+                    mock.patch.object(server, "log") as log:
+                path = server.write_mpv_include(c, {
+                    "tracks": "", "sid": 1, "subs": [("English", "secret-url")]})
+                self.assertEqual(path, "")
+                self.assertFalse(os.path.exists(os.path.join(d, "s")))
+                warning = log.call_args.args[1]
+                self.assertNotIn("secret-url", warning)
+
+        c = mock.Mock()
+        c.fetch_text.side_effect = [None, b"french", b""]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")), \
+                mock.patch.object(server, "log") as log:
+            path = server.write_mpv_include(c, {
+                "tracks": "", "sid": 2, "embedded_subs": 0,
+                "subs": [("English", "u1"), ("French", "u2"), ("Unknown language", "u3")]})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            os.unlink(path)
+            self.assertEqual([n for n in os.listdir(os.path.join(d, "s"))],
+                             ["French 2.srt"])
+        self.assertEqual(lines, ['sub-files-append="' + os.path.join(d, "s", "French 2.srt") + '"',
+                                 "sid=1"])
+        self.assertEqual(log.call_count, 2)
+        self.assertNotIn("u1", str(log.call_args_list))
+        self.assertNotIn("u3", str(log.call_args_list))
+
+    def test_mpv_include_never_selects_missing_subtitle(self):
+        server = sys.modules["server"]
+        c = mock.Mock()
+        c.fetch_text.side_effect = [None, b"french"]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")), \
+                mock.patch.object(server, "log"):
+            path = server.write_mpv_include(c, {
+                "tracks": "http://srv/original", "sid": 1,
+                "subs": [("English", "u1"), ("French", "u2")]})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            os.unlink(path)
+        self.assertEqual(lines[-1], "sid=no")
+        self.assertNotIn("99:00:00", "\n".join(lines))
+
+    def test_mpv_include_remaps_embedded_sid_after_failures(self):
+        server = sys.modules["server"]
+        c = mock.Mock()
+        c.fetch_text.side_effect = [None]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")), \
+                mock.patch.object(server, "log"):
+            path = server.write_mpv_include(c, {
+                "tracks": "http://srv/original", "sid": 3, "embedded_subs": 2,
+                "subs": [("English", "u1")]})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            os.unlink(path)
+        self.assertEqual(lines[-1], "sid=2")
+
+        c.fetch_text.side_effect = [None, b"french"]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server, "SUBS_DIR", os.path.join(d, "s")), \
+                mock.patch.object(server, "log"):
+            path = server.write_mpv_include(c, {
+                "tracks": "", "sid": 1, "embedded_subs": 1,
+                "subs": [("English", "u1"), ("French", "u2")]})
+            with open(path) as f:
+                lines = f.read().splitlines()
+            os.unlink(path)
+        self.assertEqual(lines[-1], "sid=1")
 
     def test_unreachable_server_reports_error(self):
         code, res = self.call("/api/media/libraries?" + self.q(app="Broken"))
