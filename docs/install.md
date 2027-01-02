@@ -7,6 +7,54 @@ matching mpv hardware-decode profile.
 
 After installing, continue with [Using the launcher](usage.md#using-the-launcher).
 
+## App source bundle (not an OS image)
+
+Manual **build-app-package** workflow runs provide a board-independent
+`jellyby-app-VERSION.tar.gz`, its `.sha256`, a JSON manifest (source commit,
+version, checksum and the separate `jellyby-mpv` reference), and a versioned
+installer. Published releases also provide these assets **only after the
+workflow file has been merged to the default branch (`main`)**; while it exists
+only on `alternate`, release publishing does not trigger it automatically. Use
+Actions → **build-app-package** → **Run workflow** → `alternate` once that
+workflow is available to Actions there. Automatic release builds check out the
+exact release tag, not `main`. This is the exact committed source tree, **not** a
+flashable Raspberry Pi OS/Armbian image and not a Debian package. It contains no
+base OS, kernel, compiled CEC/readsb binaries, `jellyby-mpv` binary, credentials,
+or real `/etc/jellyby/players.json` (only the repository's empty public template).
+
+Download all four files into one directory. The installer requires Bash,
+Python 3, tar and standard coreutils; then verify and unpack without
+provisioning the OS:
+
+```bash
+sudo ./jellyby-app-VERSION-install.sh ./jellyby-app-VERSION.tar.gz
+```
+
+The installer checks the manifest, SHA256 and archive paths, then extracts to
+the root-owned `/opt/jellyby-app/VERSION/` (refusing to overwrite an existing
+version). It **does not run `setup.sh` by default** and does not read or change
+`/etc/jellyby`. To opt into the existing full system provisioning after review:
+
+```bash
+sudo ./jellyby-app-VERSION-install.sh ./jellyby-app-VERSION.tar.gz --setup
+# Or, after a no-setup installation:
+cd /opt/jellyby-app/VERSION
+sudo JELLYBY_VERSION=VERSION ./setup.sh
+```
+
+`setup.sh` still installs OS packages, compiles CEC/readsb, configures services
+and preserves existing user configuration. Base OS/kernel support and board
+hardware decoding remain separate prerequisites. In particular, ZERO 3 needs
+the separately pinned `jellyby-mpv`; install it from the unpacked source with
+`sudo scripts/install-mpv-rockchip.sh` (or supply a local package as documented
+below). The app bundle itself does not download or install it.
+
+To build locally from a clean checkout (output must be outside the checkout):
+
+```bash
+bash scripts/package-app.sh VERSION /tmp/jellyby-app-package
+```
+
 ## Option A — Raspberry Pi Imager (ready-to-flash image)
 
 1. In **Raspberry Pi Imager**, open Settings (gear) → **add a custom repository**:

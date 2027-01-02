@@ -5,6 +5,7 @@
 - [Image checks without booting](#image-checks-without-booting)
 - [Booting the image in QEMU](#booting-the-image-in-qemu-manual-not-in-ci)
 - [What can only be verified on real hardware](#what-can-only-be-verified-on-real-hardware)
+- [App source package](#app-source-package)
 - [Release pipeline](#release-pipeline)
 
 ## Launcher on any PC
@@ -83,15 +84,56 @@ Pi 4: `mpv --msg-level=vd=v <file>` (look for "Using hardware decoding
 `journalctl -u cec-kbd -f` while pressing remote buttons. For the ZERO 3, see
 [First checks on the ZERO 3](install.md#first-checks-on-the-zero-3).
 
+## App source package
+
+`scripts/package-app.sh VERSION OUTPUT_DIR` packages `git archive HEAD` as
+`jellyby-app-VERSION.tar.gz` plus SHA256, a JSON manifest (exact source commit,
+version and separate `jellyby-mpv` pin) and a standalone verifying installer.
+The output directory must be outside the checkout, existing files are not
+overwritten, and a dirty checkout is refused so local changes cannot be mistaken
+for committed source. Gzip timestamps are omitted; repeated builds of the same
+clean commit/version produce identical archives and manifests.
+
+```bash
+bash scripts/package-app.sh test-$(git rev-parse --short HEAD) /tmp/jellyby-app
+python3 -m unittest tests.test_app_package -v
+```
+
+The installer verifies before extracting to `/opt/jellyby-app/VERSION`, and never
+runs `setup.sh` unless `--setup` is explicit. It preserves `/etc/jellyby`; OS
+packages, CEC/readsb compilation, kernel/board setup and the custom ZERO 3
+`jellyby-mpv` remain provisioning concerns, not contents of this source bundle.
+See [Install — App source bundle](install.md#app-source-bundle-not-an-os-image).
+
 ## Release pipeline
 
-- **[`lint.yml`](../.github/workflows/lint.yml)** runs on every push/PR:
-  shellcheck, Python / JS / JSON syntax checks, and two hardware-free tests:
+- **[`build-app-package.yml`](../.github/workflows/build-app-package.yml)** runs
+  on demand or when a release is published. Its single board-independent job uses
+  only `git archive` and the packaging script: no Armbian/base-image download,
+  qemu or chroot. Checkout explicitly uses the release tag, or the selected ref
+  for manual dispatch. Manual runs upload `jellyby-app-<commit>` as a 14-day
+  workflow artifact; published releases get the versioned archive, checksum,
+  manifest and installer as release assets. Builds for the same tag/ref are
+  serialized without cancellation. It does not trigger or modify the full-image
+  jobs.
+
+  **Default-branch requirement:** GitHub's automatic `release` trigger requires
+  this workflow file to exist on the repository default branch (`main`). While
+  it exists only on `alternate`, publishing an `alternate` release will **not**
+  run it automatically. After the file is available to Actions on `alternate`,
+  use Actions → **build-app-package** → **Run workflow** and select `alternate`
+  for a manual artifact. Merge the workflow to `main` before relying on automatic
+  release assets; checkout will still package the exact released tag, not `main`.
+- **[`lint.yml`](../.github/workflows/lint.yml)** runs for pull requests, pushes
+  to `main`/`alternate`, and pushes of `v*` tags: shellcheck, Python / JS / JSON
+  syntax checks, and three hardware-free tests:
   - `tests/cec_kbd_sim.c`: `cec-kbd` against a simulated kernel CEC adapter
     (address claim, replies to the TV, key → keyboard translation);
   - `tests/test_server.py`: the launcher API against a fake Jellyfin server
     (config save, browse, poster proxy, play → `play.sh` arguments, token
-    caching, network input validation).
+    caching, network input validation);
+  - `tests/test_app_package.py`: app archive/manifest/checksums, reproducibility,
+    dirty-tree refusal, unsafe paths and explicit-only setup behavior.
 
   Run them locally: `python3 -m unittest discover -s tests -v` and
   `gcc -o /tmp/sim tests/cec_kbd_sim.c && /tmp/sim files/etc/jellyby/cec-keymap.conf`.
