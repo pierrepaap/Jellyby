@@ -1,0 +1,57 @@
+name: build-app-package
+
+# Board-independent source bundle: no base image, Armbian, qemu or chroot.
+# This does not replace or alter release-image.yml's full-image builds.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  # Serialize builds targeting the same release/ref without cancelling a release
+  # build when an equivalent manual build is requested.
+  group: build-app-package-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Releases package their tag; manual dispatch packages the selected ref.
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - name: Build source app bundle
+        env:
+          VERSION: ${{ github.event.release.tag_name || github.sha }}
+        run: |
+          bash scripts/package-app.sh "$VERSION" "$RUNNER_TEMP/app-package"
+          mkdir app-package
+          cp "$RUNNER_TEMP/app-package/"* app-package/
+          cd app-package
+          sha256sum -c ./*.tar.gz.sha256
+          bash ./*-install.sh ./*.tar.gz --dry-run
+          tar -tzf ./*.tar.gz >/dev/null
+
+      - name: Upload manual build artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyby-app-${{ github.sha }}
+          path: app-package/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach app bundle to published release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
+          fail_on_unmatched_files: true
+          files: app-package/*
