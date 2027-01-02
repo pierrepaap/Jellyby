@@ -83,17 +83,48 @@ def write_mpv_include(client, extras):
     """Turn resolve_stream() extras into a 0600 mpv include file (its URLs carry
     the api_key, so they must not be on mpv's command line). "" if not needed."""
     lines = []
-    fetched = [(label, client.fetch_text(url)) for label, url in extras["subs"]]
-    if extras["tracks"] or any(data for _, data in fetched):
+    fetched = []
+    for n, (label, url) in enumerate(extras["subs"], 1):
+        data = client.fetch_text(url)
+        if not data:
+            log("WARN", f"separate subtitle {n} unavailable or empty; skipping it")
+            continue
+        fetched.append((n, label, data))
+    if extras["tracks"] or fetched:
         # Kept until the next playback: mpv opens them while starting.
         shutil.rmtree(SUBS_DIR, ignore_errors=True)
         os.makedirs(SUBS_DIR, mode=0o700)
         sid = extras["sid"]
-        for n, (label, data) in enumerate(fetched, 1):
-            # An unavailable file still needs its place, or "sid" is off by one.
+        available = {n for n, _, _ in fetched}
+        failed = [n for n in range(1, len(extras["subs"]) + 1)
+                  if n not in available]
+        if isinstance(sid, int) and failed:
+            # Direct play: embedded tracks, then separate files. Transcode:
+            # separate files, then the original's embedded tracks.
+            if extras["tracks"]:
+                if sid <= len(extras["subs"]):
+                    sid = (sid - sum(n < sid for n in failed)
+                           if sid in available else "no")
+                else:
+                    sid -= len(failed)
+            else:
+                embedded = extras.get("embedded_subs")
+                if embedded is None and sid <= len(extras["subs"]):
+                    # With no track split, only the all-separate case is
+                    # unambiguous; do not guess for an embedded selection.
+                    embedded = 0
+                if embedded is None:
+                    # Old callers did not supply the direct-play track split;
+                    # do not risk selecting a different track after a failure.
+                    sid = "no"
+                elif sid > embedded:
+                    n = sid - embedded
+                    sid = (sid - sum(x < n for x in failed)
+                           if n in available else "no")
+        for n, label, data in fetched:
             path = os.path.join(SUBS_DIR, f"{label} {n}.srt")
             with open(path, "wb") as f:
-                f.write(data or b"1\n99:00:00,000 --> 99:00:01,000\n-\n")
+                f.write(data)
             lines.append(f'sub-files-append="{path}"')
         if extras["tracks"]:
             lines.append(f'external-files-append="{extras["tracks"]}"')

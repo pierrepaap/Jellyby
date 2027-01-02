@@ -124,10 +124,33 @@ class DirectPlay(unittest.TestCase):
         e = ex(sub(0, "eng", True), sub(1, "fre", True), sub(3, "ger"))
         self.assertEqual([n for n, _ in e["subs"]], ["English", "French"])
         self.assertEqual((e["sid"], e["tracks"]), (2, ""))
+        self.assertEqual(e["embedded_subs"], 1)
         # embedded English wins over separate French, full over forced
         self.assertEqual(ex(sub(0, "fre", True), sub(3, "eng", IsForced=True),
                             sub(4, "eng"))["sid"], 2)
         self.assertEqual(ex(sub(0, None, True))["sid"], "no")
+
+    def test_subtitle_language_aliases(self):
+        c = mediaclient.MediaClient("jellyfin", "http://srv")
+        for lang in ("en", "eng", "EN", "en-US", "eng_GB"):
+            self.assertEqual(c._sub_lang(sub(0, lang)), 0, lang)
+        for lang in ("fr", "fre", "fra", "fr-FR", "FRA_ca"):
+            self.assertEqual(c._sub_lang(sub(0, lang)), 1, lang)
+        for lang in (None, "und", "unk"):
+            self.assertEqual(c._sub_lang(sub(0, lang)), 2, lang)
+        for lang in ("de", "ger", "de-DE", "es", "spa"):
+            self.assertEqual(c._sub_lang(sub(0, lang)), 3, lang)
+
+    def test_direct_stream_includes_media_source_id(self):
+        c = mediaclient.MediaClient("jellyfin", "http://srv")
+        c.token, c.user_id = "tok", "u"
+        ms = src(**H264)
+        ms["Id"] = "source-1"
+        c._req = lambda *a, **kw: {"MediaSources": [ms]}
+        c._probe_stream = lambda url: None
+        url, _, _ = c.resolve_stream("it1")
+        self.assertEqual(url, "http://srv/Videos/it1/stream?static=true"
+                         "&api_key=tok&MediaSourceId=source-1")
 
     def test_other_boards_unchanged(self):
         self.assertTrue(self.ok("pi4", src(**H264)))
